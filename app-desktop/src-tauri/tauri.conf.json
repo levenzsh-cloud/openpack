@@ -1,0 +1,9 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "PackEngine",
+  "version": "0.1.0",
+  "identifier": "app.packengine.desktop",
+  "build": { "frontendDist": "../../app-web/dist", "devUrl": "http://localhost:5173" },
+  "app": { "windows": [{ "title": "PackEngine 电池包接单出图", "width": 1440, "height": 900 }] },
+  "bundle": { "active": true, "targets": "all" }
+}
