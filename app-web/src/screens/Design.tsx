@@ -273,6 +273,15 @@ export default function Design() {
     </div>
   );
 
+  // 拖箭头与 +/- 步进共用：count 可为负（下限 1），一次 updateInput = 一次撤销
+  const applyArray = (axis: 'x' | 'z' | 'y', count: number) => {
+    if (!count) return;
+    const verb = count > 0 ? '增' : '减';
+    if (axis === 'x') { const v = Math.max(1, Math.min(40, input.parallel + count)); updateInput({ parallel: v }); s.toastMsg(`已${verb} ${Math.abs(count)} 列并联 → ${v}P（撤销可回退）`); }
+    else if (axis === 'z') { const v = Math.max(1, Math.min(32, input.series + count)); updateInput({ series: v }); s.toastMsg(`已${verb} ${Math.abs(count)} 排串联 → ${v}S（撤销可回退）`); }
+    else { const v = Math.max(1, Math.min(6, input.layers + count)); updateInput({ layers: v }); s.toastMsg(`已${count > 0 ? '叠' : '减'} ${Math.abs(count)} 层 → ${v} 层，容量/BOM 同步（撤销可回退）`); }
+  };
+
   const center = (
     <div className="canvas-col">
       {toolbar}
@@ -289,7 +298,7 @@ export default function Design() {
           <button className="btn ghost sm" disabled={!s.future.length} onClick={s.redo}>重做</button>
         </div>
         {s.view2d ? <TopView /> : (<>
-          <PackScene input={input} output={output} explode={0} shellColor={s.shellColor} logoText={s.logoText}
+          <PackScene input={s.input} output={output} explode={0} shellColor={s.shellColor} logoText={s.logoText}
             selectedSegment={s.selectedSegment} onSelectSegment={(id) => s.set({ selectedSegment: id })}
             selectedCell={s.selectedCell} onSelectCell={(i) => s.set({ selectedCell: i, selectedCells: [] })}
             highlightCheck={s.highlightCheck} refInfo={s.refInfo} refVisible={s.refVisible} refRotate90={s.refRotate90} refScale={s.refScale}
@@ -329,17 +338,22 @@ export default function Design() {
               updateInput({ wiring: { ...input.wiring, manualLinks: [...input.wiring.manualLinks, { fromCell: from, toCell: to }] } });
               s.toastMsg('手工连接已建立（金色）');
             }}
-            onArrayDrag={(axis, count) => {
-              if (axis === 'x') { updateInput({ parallel: Math.min(40, input.parallel + count) }); s.toastMsg(`已增 ${count} 列并联 → ${input.parallel + count}P（撤销可回退）`); }
-              else if (axis === 'z') { updateInput({ series: Math.min(32, input.series + count) }); s.toastMsg(`已增 ${count} 排串联 → ${input.series + count}S（撤销可回退）`); }
-              else { updateInput({ layers: Math.min(6, input.layers + count) }); s.toastMsg(`已叠 ${count} 层 → ${input.layers + count} 层，容量/BOM 同步（撤销可回退）`); }
-            }} />
+            onArrayDrag={applyArray} />
           <div className="viewcube" aria-label="ViewCube">
             {VIEWS.slice(0, 7).map(([v, label]) => (
               <button key={v} className={s.viewPreset.name === v ? 'on' : ''} onClick={() => s.setView(v)}>{label}</button>
             ))}
           </div>
-          {dragLabel && <div className="drag-label">{dragLabel}</div>}
+          {dragLabel && <div className="drag-label" data-testid="drag-label">{dragLabel}</div>}
+          <div className="array-steppers" aria-label="阵列增减（拖箭头的点击兜底）">
+            {([['x', '并联列', input.parallel], ['z', '串联排', input.series], ['y', '层', input.layers]] as const).map(([axis, label, val]) => (
+              <span key={axis} className="array-stepper">
+                <button data-testid={`array-step-${axis}-minus`} disabled={val <= 1} onClick={() => applyArray(axis, -1)} aria-label={`${label}减一`}>−</button>
+                <em>{label} {val}</em>
+                <button data-testid={`array-step-${axis}-plus`} onClick={() => applyArray(axis, 1)} aria-label={`${label}加一`}>+</button>
+              </span>
+            ))}
+          </div>
           {s.wiringMode && <div className="mode-banner">接线模式：点铜排删除 · 点电芯 A 再点 B 手工连线 · Esc 取消选点</div>}
           {s.measureMode && <div className="mode-banner">测量中：点两颗电芯{measureDist !== null ? ` · 中心距 ${measureDist.toFixed(1)}mm` : ''}</div>}
           {s.selectedCells.length > 0 && (

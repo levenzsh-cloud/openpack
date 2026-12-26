@@ -45,3 +45,10 @@ cd app-desktop/src-tauri && cargo tauri dev   # 需 Tauri CLI 与平台 WebView 
 ## 口径与免责
 载流/温升/膨胀为工程估算口径（公式透明，见 engine-core），快速模型只做初筛，
 不承诺「软件查过=安全/合规」，制造前请人工复核。数据本地优先，私有价格不出本机。
+
+## 拖拽 e2e 测试（Playwright，浏览器二进制不入仓）
+```bash
+cd app-web && npm install --no-audit --no-fund && npx playwright-core install chromium
+npm run build && cd .. && node scripts/drag-e2e.mjs   # 真实指针拖箭头：+3列/-2列/叠层/步进/撤销
+node scripts/web-logic-test.mjs                        # 含 dragMath 屏幕换算单测
+```

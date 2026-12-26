@@ -9,7 +9,9 @@ const out = mkdtempSync(join(tmpdir(), 'pack-logic-'));
 const cwd = new URL('../app-web', import.meta.url).pathname;
 execSync(`npx esbuild src/fallbackEngine.ts --bundle --format=esm --outfile=${out}/fallbackEngine.js`, { cwd, stdio: 'pipe' });
 execSync(`npx esbuild src/types.ts --bundle --format=esm --outfile=${out}/types.js`, { cwd, stdio: 'pipe' });
+execSync(`npx esbuild src/dragMath.ts --bundle --format=esm --outfile=${out}/dragMath.js`, { cwd, stdio: 'pipe' });
 const fb = await import(join(out, 'fallbackEngine.js'));
+const dm = await import(join(out, 'dragMath.js'));
 const types = await import(join(out, 'types.js'));
 const base = types.defaultInput();
 let pass = 0;
@@ -71,5 +73,19 @@ ok('reverse candidates', cands.length === 3 && cands[0].input.series >= 15 && ca
 // 极柱同侧
 const same = fb.designFallback({ ...base, terminalSameSide: true }, { balanceFixed: true });
 ok('terminal same side', same.cells.every((c) => c.polarity === 1));
+
+// 拖拽屏幕空间换算：32px 一步、负向、下限、方向投影、退化方向
+eq('drag 32px = +1', dm.screenStepCount(32, 0, { x: 1, y: 0 }), 1);
+eq('drag 100px = +3', dm.screenStepCount(100, 0, { x: 1, y: 0 }), 3);
+eq('drag small = 0', dm.screenStepCount(10, 0, { x: 1, y: 0 }), 0);
+eq('drag reverse = -2', dm.screenStepCount(-64, 0, { x: 1, y: 0 }), -2);
+eq('drag diagonal proj', dm.screenStepCount(0, -64, { x: 0, y: -1 }), 2);
+eq('drag perpendicular = 0', dm.screenStepCount(0, 90, { x: 1, y: 0 }), 0);
+eq('drag degenerate dir', dm.screenStepCount(64, 0, { x: 0, y: 0 }), 2);
+eq('clamp floor 1', dm.clampDelta(2, -5, 1, 40), -1);
+eq('clamp ceil', dm.clampDelta(39, 5, 1, 40), 1);
+eq('clamp inside', dm.clampDelta(13, 3, 1, 40), 3);
+eq('face mm snap', dm.snapMm(340 + dm.screenDeltaMm(50, 0, { x: 1, y: 0 }, 0.8) * 2), 420);
+eq('face mm min', dm.snapMm(10), 60);
 
 console.log(`WEB LOGIC OK ${pass} assertions`);
