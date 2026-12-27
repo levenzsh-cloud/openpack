@@ -100,17 +100,25 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
   // 汇流片逐段（每包每层一套，id 后缀 -L{layer}P{pack}，单层单包不加）
   const meta = MATERIAL_META[input.busbar.material];
   const areaMm2 = input.busbar.widthMm * input.busbar.thicknessMm;
-  const seg = (id: string, from: number, to: number, kind: BusbarSegment['kind'], cur: number, waypoints?: { xMm: number; zMm: number }[]): BusbarSegment | null => {
+  const seg = (id: string, from: number, to: number, kind: BusbarSegment['kind'], cur: number,
+    waypoints?: { xMm: number; zMm: number; yMm?: number }[],
+    dims?: { widthMm?: number; thicknessMm?: number }): BusbarSegment | null => {
     const a = cellByIndex.get(from), b = cellByIndex.get(to);
     if (!a || !b) return null;
     let len: number;
     if (waypoints?.length) {
-      const pts = [{ xMm: a.xMm, zMm: a.zMm }, ...waypoints, { xMm: b.xMm, zMm: b.zMm }];
-      len = Math.max(18, pts.reduce((acc, pt, i) => (i ? acc + Math.hypot(pt.xMm - pts[i - 1].xMm, pt.zMm - pts[i - 1].zMm) : acc), 0));
+      // 3D 折线：跨层斜拉计入高差（拐点 y 缺省取两端层高均值）
+      const midY = (a.yMm + b.yMm) / 2;
+      const pts = [{ xMm: a.xMm, zMm: a.zMm, yMm: a.yMm },
+        ...waypoints.map((w) => ({ xMm: w.xMm, zMm: w.zMm, yMm: w.yMm ?? midY })),
+        { xMm: b.xMm, zMm: b.zMm, yMm: b.yMm }];
+      len = Math.max(18, pts.reduce((acc, pt, i) => (i ? acc + Math.hypot(pt.xMm - pts[i - 1].xMm, pt.zMm - pts[i - 1].zMm, pt.yMm - pts[i - 1].yMm) : acc), 0));
     } else len = Math.max(18, Math.hypot(a.xMm - b.xMm, a.zMm - b.zMm, a.yMm - b.yMm));
     const ov = input.segmentOverrides[id];
     const m = ov?.material ? MATERIAL_META[ov.material] : meta;
-    const area = (ov?.widthMm ?? input.busbar.widthMm) * (ov?.thicknessMm ?? input.busbar.thicknessMm);
+    // 宽厚优先级：单片覆盖 > 手绘自带 > 全局
+    const area = (ov?.widthMm ?? dims?.widthMm ?? input.busbar.widthMm)
+      * (ov?.thicknessMm ?? dims?.thicknessMm ?? input.busbar.thicknessMm);
     const resistance = (m.resistivity * (len / 1000)) / (area * 1e-6);
     const dropMv = cur * resistance * 1000;
     const density = cur / area;
@@ -147,7 +155,7 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
     const key = [Math.min(l.fromCell, l.toCell), Math.max(l.fromCell, l.toCell)].join('-');
     if (seenLink.has(key) || l.fromCell === l.toCell) return;
     seenLink.add(key);
-    const x = seg(`manual-${n}`, l.fromCell, l.toCell, 'series', perUnitCurrent, l.waypoints);
+    const x = seg(`manual-${n}`, l.fromCell, l.toCell, 'series', perUnitCurrent, l.waypoints, { widthMm: l.widthMm, thicknessMm: l.thicknessMm });
     if (x) busbarSegments.push(x);
   });
   const removed = new Set(input.wiring.removedSegmentIds);
@@ -161,8 +169,15 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
 
   // BOM
   const cellCount = cells.length;
-  const busbarLenM = busbarSegments.reduce((a, b) => a + b.lengthMm, 0) / 1000 * 1.12;
-  const busbarKg = busbarLenM * input.busbar.widthMm / 1000 * input.busbar.thicknessMm / 1000 * meta.density;
+  // 逐段计重：单片覆盖/手绘宽厚/材质各自生效（手绘与自动走线同等进 BOM）
+  const busbarKg = busbarSegments.reduce((acc, segm) => {
+    const ov = input.segmentOverrides[segm.id];
+    const link = segm.id.startsWith('manual-') ? input.wiring.manualLinks[Number(segm.id.slice(7))] : undefined;
+    const w = ov?.widthMm ?? link?.widthMm ?? input.busbar.widthMm;
+    const t = ov?.thicknessMm ?? link?.thicknessMm ?? input.busbar.thicknessMm;
+    const density = (ov?.material ? MATERIAL_META[ov.material] : meta).density;
+    return acc + segm.lengthMm * w * t * density / 1e9;
+  }, 0);
   const bmsPrice = 260 + S * 14 + input.loadCurrentA * 1.6;
   const bom: DesignOutput['bom'] = [
     { name: '电芯', spec: `${cell.brand ?? ''} ${cell.name}`.trim(), quantity: cellCount, unit: '颗', unitPriceCny: cell.priceCny, amountCny: r2(cellCount * cell.priceCny), source: 'purchase' },
@@ -217,10 +232,15 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
     { id: 'drw-2', category: 'drawing', status: 'warn', title: '认证与包装', detail: '报价未含认证、危包与运费，见防漏项清单', fix: '在报价屏逐项确认' },
   ];
 
-  const wiringSvg = buildWiringSvg(input, cells, packWidthMm, packDepthMm, mainPos, mainNeg);
+  const wiringSvg = buildWiringSvg(input, cells, packWidthMm, packDepthMm, mainPos, mainNeg, busbarSegments);
   const bomCsv = '名称,规格,数量,单位,单价,金额,来源\n' + bom.map((b) => [b.name, b.spec, b.quantity, b.unit, b.unitPriceCny, b.amountCny, b.source === 'owned' ? '自有' : '需采购'].join(',')).join('\n');
   const reportHtml = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>工程报告</title><style>body{font-family:sans-serif;padding:32px}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px 10px}</style></head><body><h1>${input.scenario} ${voltageV}V ${capacityAh}Ah 工程报告</h1><p>${cell.name} · ${S}S${P}P ×${packs}包×${layers}层 · ${cellCount} 颗 · ${energyKwh}kWh · ${weightKg}kg · 外形 ${packWidthMm}×${packDepthMm}×${packHeightMm}mm</p><h2>校核</h2><table>${checks.map((c) => `<tr><td>${c.category}</td><td>${c.status}</td><td>${c.title}</td><td>${c.detail}</td></tr>`).join('')}</table><h2>BOM</h2><table>${bom.map((b) => `<tr><td>${b.name}</td><td>${b.spec}</td><td>${b.quantity}${b.unit}</td><td>¥${b.amountCny}</td></tr>`).join('')}</table><p>快速模型为初筛，制造前请人工复核。</p></body></html>`;
-  const busbarTemplateHtml = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>汇流排1:1纸样</title><style>@page{size:A4;margin:10mm}body{font-family:sans-serif}.ruler{width:100mm;border-top:2px solid #000}.strip{border:1.5px solid #000;height:${input.busbar.widthMm}mm;width:${Math.min(180, packWidthMm)}mm;margin:8mm 0;position:relative}.strip:before,.strip:after{content:"+";position:absolute;top:-8px}.strip:after{right:0}</style></head><body><h2>汇流排 1:1 纸样（${meta.label} ${input.busbar.widthMm}×${input.busbar.thicknessMm}mm）</h2><div class="ruler"></div><p>↑ 100mm 校验尺，打印后先量此尺，偏差 &gt;0.5mm 请改 100% 缩放重打</p>${Array.from({ length: Math.min(S, 8) }, (_, i) => `<div class="strip">第 ${i + 1} 串并联排</div>`).join('')}</body></html>`;
+  const busbarTemplateHtml = `<!doctype html><html lang="zh"><head><meta charset="utf-8"><title>汇流排1:1纸样</title><style>@page{size:A4;margin:10mm}body{font-family:sans-serif}.ruler{width:100mm;border-top:2px solid #000}.strip{border:1.5px solid #000;height:${input.busbar.widthMm}mm;width:${Math.min(180, packWidthMm)}mm;margin:8mm 0;position:relative}.strip:before,.strip:after{content:"+";position:absolute;top:-8px}.strip:after{right:0}</style></head><body><h2>汇流排 1:1 纸样（${meta.label} ${input.busbar.widthMm}×${input.busbar.thicknessMm}mm）</h2><div class="ruler"></div><p>↑ 100mm 校验尺，打印后先量此尺，偏差 &gt;0.5mm 请改 100% 缩放重打</p>${Array.from({ length: Math.min(S, 8) }, (_, i) => `<div class="strip">第 ${i + 1} 串并联排</div>`).join('')}
+${busbarSegments.filter((sg) => sg.id.startsWith('manual-')).map((sg) => {
+    const link = input.wiring.manualLinks[Number(sg.id.slice(7))];
+    const wMm = link?.widthMm ?? input.busbar.widthMm;
+    return `<div class="strip" style="height:${wMm}mm;width:${Math.min(180, sg.lengthMm)}mm">手绘 ${sg.id} 长 ${sg.lengthMm}mm 宽 ${wMm}mm${sg.lengthMm > 180 ? '（超宽折行打印）' : ''}</div>`;
+  }).join('')}</body></html>`;
   const dxf = buildDxf(input, cells, d);
   const stl = `solid pack\n${cells.slice(0, 400).map((c) => ` facet normal 0 0 1\n  outer loop\n   vertex ${c.xMm - d / 2} ${c.zMm - d / 2} ${c.yMm}\n   vertex ${c.xMm + d / 2} ${c.zMm - d / 2} ${c.yMm}\n   vertex ${c.xMm} ${c.zMm + d / 2} ${c.yMm + cell.heightMm}\n  endloop\n endfacet`).join('\n')}\nendsolid pack\n`;
 
@@ -287,13 +307,22 @@ function buildDxf(input: ReturnType<typeof normInput>, cells: DesignOutput['cell
   return `0\nSECTION\n2\nENTITIES\n${parts.join('\n')}\n0\nENDSEC\n0\nEOF\n`;
 }
 
-function buildWiringSvg(input: ReturnType<typeof normInput>, cells: DesignOutput['cells'], w: number, dep: number, mainPos: number, mainNeg: number): string {
+function buildWiringSvg(input: ReturnType<typeof normInput>, cells: DesignOutput['cells'], w: number, dep: number, mainPos: number, mainNeg: number, segments: DesignOutput['busbarSegments'] = []): string {
   const scale = 720 / Math.max(w, dep);
   const cx = (x: number) => 360 + x * scale, cy = (z: number) => 300 + z * scale;
   const d = (input.cell.diameterMm ?? input.cell.widthMm ?? 32) * scale;
   const circles = cells.filter((c) => (c.layerIndex ?? 0) === 0).map((c) =>
     `<circle cx="${cx(c.xMm).toFixed(1)}" cy="${cy(c.zMm).toFixed(1)}" r="${(d / 2).toFixed(1)}" fill="${c.polarity > 0 ? '#f6d8d8' : '#d8e4f6'}" stroke="${c.index === mainPos ? '#c00' : c.index === mainNeg ? '#00c' : '#888'}" stroke-width="${c.index === mainPos || c.index === mainNeg ? 3 : 1}"/><text x="${cx(c.xMm).toFixed(1)}" y="${(cy(c.zMm) + 3).toFixed(1)}" font-size="8" text-anchor="middle">${c.label ?? c.index + 1}${c.polarity > 0 ? '+' : '−'}</text>`).join('');
-  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 620"><rect width="720" height="620" fill="white"/><text x="24" y="34" font-size="18" font-weight="bold">接线示意图 ${input.series}S${input.parallel}P ×${input.packs}包×${input.layers}层（非 1:1，1:1 见纸样）</text><text x="24" y="56" font-size="12" fill="#c00">B+ 总正</text><text x="660" y="56" font-size="12" fill="#00c">B− 总负</text>${circles}<text x="24" y="600" font-size="11" fill="#555">红=正极朝上 蓝=负极朝上 · 数字=电芯编号 · 点焊前逐颗核极性</text></svg>`;
+  const byIdx = new Map(cells.map((c) => [c.index, c]));
+  const segLines = segments.filter((sg) => !sg.id.startsWith('main-')).map((sg) => {
+    const a = byIdx.get(sg.fromCell), b = byIdx.get(sg.toCell);
+    if (!a || !b) return '';
+    const manual = sg.id.startsWith('manual-');
+    const pts = [[a.xMm, a.zMm], ...(sg.waypoints ?? []).map((pt) => [pt.xMm, pt.zMm] as const), [b.xMm, b.zMm] as const]
+      .map(([x, z]) => `${cx(x).toFixed(1)},${cy(z).toFixed(1)}`).join(' ');
+    return `<polyline points="${pts}" fill="none" stroke="${manual ? '#d99a16' : '#c47b4a'}" stroke-width="${manual ? 5 : 3}" stroke-linejoin="round" stroke-linecap="round" opacity="0.9"/>`;
+  }).join('');
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 620"><rect width="720" height="620" fill="white"/><text x="24" y="34" font-size="18" font-weight="bold">接线示意图 ${input.series}S${input.parallel}P ×${input.packs}包×${input.layers}层（非 1:1，1:1 见纸样）</text><text x="24" y="56" font-size="12" fill="#c00">B+ 总正</text><text x="660" y="56" font-size="12" fill="#00c">B− 总负</text>${segLines}${circles}<text x="24" y="600" font-size="11" fill="#555">红=正极朝上 蓝=负极朝上 · 数字=电芯编号 · 点焊前逐颗核极性</text></svg>`;
 }
 
 export function reverseFallback(input: DesignInput): Candidate[] {

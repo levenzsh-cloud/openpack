@@ -4,6 +4,5 @@ dist/
 app-web/src/engine-pkg/
 *.db
 .DS_Store
-app-web/public/engine-pkg/
 app-desktop/src-tauri/target/
 tsconfig.tsbuildinfo

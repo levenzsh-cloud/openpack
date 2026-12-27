@@ -11,18 +11,31 @@ interface WasmPkg {
   current_selection_json?: (a: number, s: number) => string;
 }
 let pkgPromise: Promise<WasmPkg | null> | null = null;
+// WASM 包由 gate 生成到 src/engine-pkg，用 import.meta.glob 静态发现：
+// - 包存在：Vite/Rollup 正常打包 glue + wasm asset（dev/build 一致）；
+// - 包缺失（未跑 gate 的新克隆）：glob 为空，直接走 TS 兜底，
+//   不向 public 发请求、不触发 Vite dev 的 public 拦截 overlay。
+// 注意不能用变量动态 import('/engine-pkg/...') 指 public：dev 会报错拦截，
+// 且相对路径按页面 URL 解析仍指向 public，Rollup 也不会打包 glue/wasm。
+const glueModules = import.meta.glob('./engine-pkg/engine_wasm.js');
+const wasmUrls = import.meta.glob('./engine-pkg/engine_wasm_bg.wasm', {
+  query: '?url', import: 'default',
+});
 function loadPkg(): Promise<WasmPkg | null> {
   if (!pkgPromise) {
     pkgPromise = (async () => {
-      for (const url of ['/engine-pkg/engine_wasm.js', './engine-pkg/engine_wasm.js']) {
-        try {
-          const mod = (await import(/* @vite-ignore */ url)) as WasmPkg;
-          if (typeof mod.design_json !== 'function') continue;
-          if (mod.default) await mod.default();
-          return mod;
-        } catch { /* try next */ }
-      }
-      return null;
+      const glueLoader = Object.values(glueModules)[0] as (() => Promise<WasmPkg>) | undefined;
+      const wasmLoader = Object.values(wasmUrls)[0] as (() => Promise<string>) | undefined;
+      if (!glueLoader) return null;
+      try {
+        const mod = await glueLoader();
+        if (typeof mod.design_json !== 'function') return null;
+        if (mod.default) {
+          const wasmUrl = wasmLoader ? await wasmLoader() : undefined;
+          await mod.default(wasmUrl ? { module_or_path: wasmUrl } : undefined);
+        }
+        return mod;
+      } catch { return null; }
     })();
   }
   return pkgPromise;

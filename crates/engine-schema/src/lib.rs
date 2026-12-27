@@ -126,6 +126,9 @@ pub struct SegmentOverride {
 pub struct Waypoint {
     pub x_mm: f64,
     pub z_mm: f64,
+    /// 手绘拐点高度（跨层斜拉）；缺省取两端层高均值。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y_mm: Option<f64>,
 }
 
 /// 编号起始角：back = -Z 侧，front = +Z 侧，left = -X 侧，right = +X 侧。
@@ -168,6 +171,11 @@ pub struct ManualLink {
     /// 手绘拐点（空 = 直连）；长度按折线累加进校核/BOM。
     #[serde(default)]
     pub waypoints: Vec<Waypoint>,
+    /// 手绘条带宽/厚（缺省用全局汇流片规格；单片覆盖优先）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_mm: Option<f64>,
 }
 
 /// 元器件：face 为所在面，u_mm/v_mm 为相对该面中心的偏移（mm）。

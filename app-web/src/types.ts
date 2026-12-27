@@ -5,10 +5,10 @@ export interface CellSpec { id: string; name: string; brand?: string; chemistry:
 export type StartCorner = 'back-left' | 'back-right' | 'front-left' | 'front-right';
 export type FlowDir = 'row-first' | 'col-first';
 export type Face = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
-export interface Waypoint { xMm: number; zMm: number }
+export interface Waypoint { xMm: number; zMm: number; yMm?: number }
 export interface PackComponent { id: string; kind: string; label: string; widthMm: number; heightMm: number; depthMm: number; face: Face; uMm: number; vMm: number; priceCny: number; rotationDeg?: number; cutoutId?: string }
 export interface Cutout { id: string; face: Face; shape: 'rect' | 'round-rect' | 'circle' | 'polygon'; widthMm: number; heightMm: number; uMm: number; vMm: number; cornerRadiusMm: number; points?: Waypoint[]; sourceId?: string }
-export interface ManualLink { fromCell: number; toCell: number; waypoints?: Waypoint[] }
+export interface ManualLink { fromCell: number; toCell: number; waypoints?: Waypoint[]; widthMm?: number; thicknessMm?: number }
 export interface SegmentOverride { material?: BusbarMaterial; widthMm?: number; thicknessMm?: number }
 export interface WiringOverrides { removedSegmentIds: string[]; manualLinks: ManualLink[]; mainPositiveCell?: number | null; mainNegativeCell?: number | null }
 export const COMPONENT_LIBRARY: Omit<PackComponent, 'id' | 'uMm' | 'vMm'>[] = [
@@ -20,6 +20,7 @@ export const COMPONENT_LIBRARY: Omit<PackComponent, 'id' | 'uMm' | 'vMm'>[] = [
   { kind: 'estop', label: '急停开关', widthMm: 40, heightMm: 40, depthMm: 34, face: 'front', priceCny: 36 },
   { kind: 'socket', label: '圆形接口', widthMm: 42, heightMm: 42, depthMm: 26, face: 'front', priceCny: 46 },
   { kind: 'nameplate', label: '铭牌', widthMm: 90, heightMm: 36, depthMm: 2, face: 'front', priceCny: 12 },
+  { kind: 'voltmeter', label: '电压表', widthMm: 56, heightMm: 36, depthMm: 18, face: 'front', priceCny: 42 },
   { kind: 'handle-slot', label: '提手槽', widthMm: 110, heightMm: 28, depthMm: 18, face: 'top', priceCny: 22 },
 ];
 export interface DesignInput {

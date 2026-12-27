@@ -37,6 +37,7 @@ export default function Design() {
   const [showUnfold, setShowUnfold] = useState(false);
   const [arrX, setArrX] = useState(''); const [arrY, setArrY] = useState(''); const [arrZ, setArrZ] = useState('');
   const [refFace, setRefFace] = useState<'auto' | Face>('auto');
+  const [handW, setHandW] = useState(30); const [handT, setHandT] = useState(1.5);
   const [newCell, setNewCell] = useState({ name: '', brand: '', form: 'cylindrical' as CellSpec['form'], diameter: '32', width: '160', depth: '50', height: '140', ah: '15', volt: '3.2', weight: '290', price: '28', terminal: 'round' as 'round' | 'square', pitch: '30', termW: '20', termH: '16', boss: '3', edge: '12', ventW: '18', ventL: '28', ventBoss: '1.5', ventUV: '0/0' });
   const otherArr = designFallback({ ...input, arrangement: input.arrangement === 'straight' ? 'staggered' : 'straight' });
   const selCell = s.selectedCell !== null ? output.cells.find((c) => c.index === s.selectedCell) : undefined;
@@ -179,10 +180,16 @@ export default function Design() {
         <button className={`tool-btn ${s.showLabels ? 'on' : ''}`} title="尺寸标注/编号/铜排"
           onClick={() => s.set({ showLabels: !s.showLabels })}>标注</button>
         <button className={`tool-btn ${s.wiringMode ? 'on' : ''}`} title="接线模式：点铜排删除，点端子A→B手工连线"
-          onClick={() => { s.set({ wiringMode: !s.wiringMode, measureMode: false }); s.toastMsg(s.wiringMode ? '已退出接线模式' : '接线模式：点铜排删除；点电芯端子 A 再点 B 手工连线'); }}>接线</button>
+          onClick={() => { s.set({ wiringMode: !s.wiringMode, measureMode: false }); s.toastMsg(s.wiringMode ? '已退出接线模式' : '接线模式：点端子 A 手绘铜排条带（吸附端子），点连接片中段引出，Alt+点连接片删除单段'); }}>接线</button>
         <button className={`tool-btn ${s.measureMode ? 'on' : ''}`} title="测量：点两颗电芯报中心距"
           onClick={() => { s.set({ measureMode: !s.measureMode, wiringMode: false, measureCells: [] }); s.toastMsg(s.measureMode ? '已退出测量' : '测量中：依次点两颗电芯'); }}>
           {s.measureMode ? '测量中' : '测量'}</button>
+      </div>
+      <div className="tool-group" aria-label="渲染档">
+        <button className={`tool-btn ${s.renderMode === 'engineering' ? 'on' : ''}`} title="工程模式：示意色，校核清晰"
+          onClick={() => s.set({ renderMode: 'engineering' })}>工程</button>
+        <button className={`tool-btn ${s.renderMode === 'showcase' ? 'on' : ''}`} title="质感模式：仿真材质/阴影/环境光"
+          onClick={() => s.set({ renderMode: 'showcase' })}>质感</button>
       </div>
       <div className="tool-group" aria-label="反推导入">
         <button className="tool-btn" onClick={() => { s.refreshCandidates(); s.set({ reverseOpen: true }); }}>反推</button>
@@ -494,6 +501,7 @@ export default function Design() {
         {s.view2d ? <TopView /> : (<>
           <PackScene input={s.input} output={output} explode={0} shellColor={s.shellColor} logoText={s.logoText}
             selectedSegment={s.selectedSegment} onSelectSegment={(id) => s.set({ selectedSegment: id })}
+            renderMode={s.renderMode} handWidthMm={handW} handThicknessMm={handT}
             selectedCell={s.selectedCell} onSelectCell={(i) => s.set({ selectedCell: i, selectedCells: [] })}
             highlightCheck={s.highlightCheck} refInfo={s.refInfo} refVisible={s.refVisible} refRotate90={s.refRotate90} refScale={s.refScale}
             interactive onDragLabel={setDragLabel}
@@ -523,14 +531,21 @@ export default function Design() {
             }}
             onDeleteSegment={(id) => {
               if (id.startsWith('main-')) { s.toastMsg('总正/总负引出不可删，可改落点'); return; }
+              if (id.startsWith('manual-')) {
+                const n = Number(id.slice(7));
+                updateInput({ wiring: { ...input.wiring, manualLinks: input.wiring.manualLinks.filter((_, j) => j !== n) } });
+                s.toastMsg(`已删除手绘段 ${id}，校核/BOM 同步`);
+                return;
+              }
               updateInput({ wiring: { ...input.wiring, removedSegmentIds: [...new Set([...input.wiring.removedSegmentIds, id])] } });
               s.toastMsg(`已删除连接片 ${id}，拓扑校核同步（接线卡可恢复全部）`);
             }}
-            onManualLink={(from, to, waypoints) => {
+            onManualLink={(from, to, waypoints, dims) => {
               const dup = input.wiring.manualLinks.some((l) => (l.fromCell === from && l.toCell === to) || (l.fromCell === to && l.toCell === from));
               if (dup) { s.toastMsg('该手工连接已存在，已去重'); return; }
-              updateInput({ wiring: { ...input.wiring, manualLinks: [...input.wiring.manualLinks, { fromCell: from, toCell: to, waypoints }] } });
-              s.toastMsg(`手绘连接已建立（金色${waypoints?.length ? `，${waypoints.length} 拐点` : ''}，进校核/BOM/接线图）`);
+              updateInput({ wiring: { ...input.wiring, manualLinks: [...input.wiring.manualLinks,
+                { fromCell: from, toCell: to, waypoints, widthMm: dims?.widthMm, thicknessMm: dims?.thicknessMm }] } });
+              s.toastMsg(`手绘铜排已建立（${dims?.widthMm ?? handW}×${dims?.thicknessMm ?? handT}mm${waypoints?.length ? `，${waypoints.length} 拐点圆角` : ''}，进载流校核/BOM/接线图/1:1纸样）`);
             }}
             selectedComponent={s.selectedComponent} onSelectComponent={(id) => s.set({ selectedComponent: id })}
             onComponentMove={moveComponent}
@@ -886,17 +901,25 @@ export default function Design() {
             {(Object.keys(MATERIAL_META) as BusbarMaterial[]).map((k) => <option key={k} value={k}>{MATERIAL_META[k].label}</option>)}
           </select></Field>
         </div>
+        <div className="form-grid">
+          <Field label="手绘铜排宽 mm"><Num value={handW} min={5} max={80} onChange={setHandW} /></Field>
+          <Field label="手绘铜排厚 mm"><Num value={handT} min={0.1} max={4} step={0.1} onChange={setHandT} /></Field>
+        </div>
         <p className="muted sm">
           已删连接片 {input.wiring.removedSegmentIds.length} · 手工连接 {input.wiring.manualLinks.length}
           {measureDist !== null ? ` · 中心距 ${measureDist.toFixed(1)}mm` : ''}
-          。手绘：接线模式点电芯 A → 移动预览 → 点空白落拐点 → 点电芯 B 完成。
+          。手绘铜排：接线模式点电芯 A（吸附端子中心）→ 真实宽度条带预览 → 点空白落拐点（圆角弯折）→ 靠近端子自动吸附完成；点已有连接片中段可引出，Alt+点连接片删除单段；跨层点选不同层电芯自动斜拉。
         </p>
         {input.wiring.manualLinks.map((l, i) => (
           <div key={i} className="row between">
             <span className="muted sm">手绘线 #{output.cells.find((c) => c.index === l.fromCell)?.label ?? l.fromCell + 1}
               {' → #'}{output.cells.find((c) => c.index === l.toCell)?.label ?? l.toCell + 1}
-              {l.waypoints?.length ? `（${l.waypoints.length} 拐点）` : ''}</span>
-            <button className="btn ghost sm" onClick={() => updateInput({ wiring: { ...input.wiring, manualLinks: input.wiring.manualLinks.filter((_, j) => j !== i) } })}>删除</button>
+              {l.waypoints?.length ? `（${l.waypoints.length} 拐点）` : ''} · {l.widthMm ?? input.busbar.widthMm}×{l.thicknessMm ?? input.busbar.thicknessMm}mm</span>
+            <span className="row">
+              {!!l.waypoints?.length && <button className="btn ghost sm" title="删除最后一个拐点段"
+                onClick={() => updateInput({ wiring: { ...input.wiring, manualLinks: input.wiring.manualLinks.map((x, j) => j === i ? { ...x, waypoints: x.waypoints!.slice(0, -1) } : x) } })}>删末段</button>}
+              <button className="btn ghost sm" onClick={() => updateInput({ wiring: { ...input.wiring, manualLinks: input.wiring.manualLinks.filter((_, j) => j !== i) } })}>删除</button>
+            </span>
           </div>
         ))}
       </Card>

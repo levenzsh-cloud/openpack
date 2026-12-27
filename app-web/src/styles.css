@@ -231,3 +231,29 @@ main { flex: 1; min-height: 0; }
 
 .brand-logo { border-radius: 9px; display: block; }
 .status-bar { display: flex; gap: 18px; flex-wrap: wrap; padding: 6px 14px; font-size: 12px; opacity: .85; border-top: 1px solid var(--border, #2a3242); }
+
+/* 质感档暗角 + 演示叙事标注/字幕/规格卡 */
+.scene-host.showcase::after{content:"";position:absolute;inset:0;pointer-events:none;
+  background:radial-gradient(120% 90% at 50% 42%,transparent 55%,rgba(0,0,0,.42) 100%)}
+.demo-stage{height:62vh}
+.demo-annot{position:absolute;right:22px;z-index:6;max-width:300px;display:grid;gap:3px;
+  background:color-mix(in srgb,var(--surface) 88%,transparent);border:1px solid var(--border);
+  border-radius:14px;padding:12px 16px;backdrop-filter:blur(8px);box-shadow:var(--shadow);
+  transition:top .5s cubic-bezier(.4,0,.2,1)}
+.demo-annot strong{font-size:17px}
+.demo-annot span{color:var(--muted);font-size:12.5px;line-height:1.5}
+.demo-annot-dot{position:absolute;left:-52px;top:50%;width:11px;height:11px;border-radius:50%;
+  background:#f5b83d;box-shadow:0 0 0 4px rgba(245,184,61,.22)}
+.demo-annot-dot::after{content:"";position:absolute;left:11px;top:5px;width:41px;height:1.5px;background:rgba(245,184,61,.85)}
+.demo-spec{position:absolute;left:22px;top:22px;z-index:6;display:grid;gap:4px;
+  background:color-mix(in srgb,var(--surface) 88%,transparent);border:1px solid var(--accent);
+  border-radius:14px;padding:14px 18px;backdrop-filter:blur(8px);box-shadow:var(--shadow)}
+.demo-spec strong{font-size:19px}
+.demo-spec span{color:var(--muted);font-size:13px;font-variant-numeric:tabular-nums}
+.demo-subtitle{position:absolute;left:50%;transform:translateX(-50%);bottom:74px;z-index:6;
+  max-width:86%;text-align:center;background:rgba(8,11,16,.82);color:#fff;font-weight:600;
+  font-size:15px;padding:9px 20px;border-radius:12px;pointer-events:none;line-height:1.5}
+.demo-controls{flex-wrap:wrap}
+.demo-controls input[type="range"]{flex:1;min-width:140px}
+.demo-steps{align-items:center}
+@media (max-width:1080px){.demo-annot{max-width:220px}.demo-subtitle{font-size:13px;bottom:118px}}

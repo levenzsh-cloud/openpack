@@ -550,6 +550,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                 current: f64,
                 length_override: Option<f64>,
                 waypoints: &[Waypoint],
+                dims: Option<(Option<f64>, Option<f64>)>,
                 segs: &mut Vec<BusbarSegment>| {
         let (Some(a), Some(b)) = (by_index.get(&from), by_index.get(&to)) else {
             return;
@@ -560,12 +561,22 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                     .sqrt()
                     .max(18.0)
             } else {
-                // 手绘折线：端子 -> 拐点... -> 端子，平面累加
-                let mut pts = vec![(a.x_mm, a.z_mm)];
-                pts.extend(waypoints.iter().map(|w| (w.x_mm, w.z_mm)));
-                pts.push((b.x_mm, b.z_mm));
+                // 手绘折线：端子 -> 拐点... -> 端子，3D 累加（跨层斜拉计入高差）
+                let mid_y = (a.y_mm + b.y_mm) / 2.0;
+                let mut pts = vec![(a.x_mm, a.y_mm, a.z_mm)];
+                pts.extend(
+                    waypoints
+                        .iter()
+                        .map(|w| (w.x_mm, w.y_mm.unwrap_or(mid_y), w.z_mm)),
+                );
+                pts.push((b.x_mm, b.y_mm, b.z_mm));
                 pts.windows(2)
-                    .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
+                    .map(|w| {
+                        ((w[1].0 - w[0].0).powi(2)
+                            + (w[1].1 - w[0].1).powi(2)
+                            + (w[1].2 - w[0].2).powi(2))
+                        .sqrt()
+                    })
                     .sum::<f64>()
                     .max(18.0)
             }
@@ -576,9 +587,14 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
             .copied()
             .unwrap_or_default();
         let material = ov.material.unwrap_or(input.busbar.material);
-        let seg_w = ov.width_mm.unwrap_or(input.busbar.width_mm).max(1.0);
+        let seg_w = ov
+            .width_mm
+            .or_else(|| dims.and_then(|d| d.0))
+            .unwrap_or(input.busbar.width_mm)
+            .max(1.0);
         let seg_t = ov
             .thickness_mm
+            .or_else(|| dims.and_then(|d| d.1))
             .unwrap_or(input.busbar.thickness_mm)
             .max(0.05);
         let area = (seg_w * seg_t).max(0.01);
@@ -629,6 +645,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                         input.load_current_a / (p as f64 * blocks),
                         None,
                         &[],
+                        None,
                         &mut segs,
                     );
                 }
@@ -644,6 +661,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                     input.load_current_a / blocks,
                     None,
                     &[],
+                    None,
                     &mut segs,
                 );
             }
@@ -671,6 +689,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                 input.load_current_a / blocks,
                 Some(90.0),
                 &[],
+                None,
                 &mut segs,
             );
             push(
@@ -681,6 +700,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                 input.load_current_a / blocks,
                 Some(90.0),
                 &[],
+                None,
                 &mut segs,
             );
         }
@@ -695,6 +715,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
             input.load_current_a,
             None,
             &link.waypoints,
+            Some((link.width_mm, link.thickness_mm)),
             &mut segs,
         );
     }
@@ -753,12 +774,32 @@ fn build_bom(
             BomSource::Owned,
         );
     }
-    let busbar_len_m: f64 = segments.iter().map(|s| s.length_mm).sum::<f64>() / 1000.0;
-    let busbar_kg = busbar_len_m
-        * input.busbar.width_mm
-        * input.busbar.thickness_mm
-        * input.busbar.material.density_g_cm3()
-        / 1000.0;
+    // 逐段计重：单片覆盖/手绘宽厚/材质各自生效（手绘条带与自动走线同等进 BOM）
+    let busbar_kg: f64 = segments
+        .iter()
+        .map(|seg| {
+            let ov = input
+                .segment_overrides
+                .get(&seg.id)
+                .copied()
+                .unwrap_or_default();
+            let link = seg
+                .id
+                .strip_prefix("manual-")
+                .and_then(|n| n.parse::<usize>().ok())
+                .and_then(|n| input.wiring.manual_links.get(n));
+            let w = ov
+                .width_mm
+                .or_else(|| link.and_then(|l| l.width_mm))
+                .unwrap_or(input.busbar.width_mm);
+            let t = ov
+                .thickness_mm
+                .or_else(|| link.and_then(|l| l.thickness_mm))
+                .unwrap_or(input.busbar.thickness_mm);
+            let density = ov.material.unwrap_or(input.busbar.material).density_g_cm3();
+            seg.length_mm * w * t * density / 1_000_000.0
+        })
+        .sum::<f64>();
     line(
         "汇流片",
         format!(
@@ -2195,6 +2236,8 @@ mod tests {
             from_cell: 2,
             to_cell: 5,
             waypoints: Vec::new(),
+            width_mm: None,
+            thickness_mm: None,
         }];
         input.wiring.main_positive_cell = Some(10);
         input.wiring.main_negative_cell = Some(1);
@@ -2426,7 +2469,10 @@ mod tests {
             waypoints: vec![Waypoint {
                 x_mm: a.x_mm,
                 z_mm: b.z_mm,
+                y_mm: None,
             }],
+            width_mm: Some(20.0),
+            thickness_mm: Some(1.0),
         }];
         input.segment_overrides.insert(
             "manual-0".into(),
@@ -2466,18 +2512,22 @@ mod tests {
                 Waypoint {
                     x_mm: -40.0,
                     z_mm: -20.0,
+                    y_mm: None,
                 },
                 Waypoint {
                     x_mm: 40.0,
                     z_mm: -20.0,
+                    y_mm: None,
                 },
                 Waypoint {
                     x_mm: 20.0,
                     z_mm: 20.0,
+                    y_mm: None,
                 },
                 Waypoint {
                     x_mm: -20.0,
                     z_mm: 20.0,
+                    y_mm: None,
                 },
             ],
             ..Default::default()
@@ -2499,6 +2549,7 @@ mod tests {
             Waypoint {
                 x_mm: 17.0,
                 z_mm: -9.0,
+                y_mm: None,
             },
         );
         let out = design(&input);
