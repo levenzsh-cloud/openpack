@@ -1,4 +1,4 @@
-//! PackEngine 三端一致数据契约（engine-schema v1）。
+//! OpenPack 三端一致数据契约（engine-schema v1）。
 //! Web / 桌面 / MCP 三端只通过本模块定义的结构与引擎通信；
 //! 字段只增不改，破坏性变更升 `schema_version` 大版本。
 use serde::{Deserialize, Serialize};
@@ -86,6 +86,46 @@ pub struct DesignInput {
     /// 包覆三层（环氧板/泡棉/外壳）。
     #[serde(default)]
     pub wrap: WrapSpec,
+    /// 翻转极性的电芯 index（在蛇形/同侧极性基础上取反）。
+    #[serde(default)]
+    pub flipped_cells: Vec<u32>,
+    /// 每层整体横移错开量（index=layer，缺省 0），进余量/干涉校核。
+    #[serde(default)]
+    pub layer_offsets: Vec<LayerOffset>,
+    /// 单片连接片覆盖：segment id -> 材质/宽/厚（缺省字段沿用全局 busbar）。
+    #[serde(default)]
+    pub segment_overrides: BTreeMap<String, SegmentOverride>,
+    /// 单颗电芯自由移动偏移：cell index 字符串 -> 平面偏移（走线长度/干涉随之）。
+    #[serde(default)]
+    pub cell_offsets: BTreeMap<String, Waypoint>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LayerOffset {
+    #[serde(default)]
+    pub x_mm: f64,
+    #[serde(default)]
+    pub z_mm: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SegmentOverride {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<BusbarMaterial>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_mm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness_mm: Option<f64>,
+}
+
+/// 手绘连接线拐点（包体平面坐标 mm，y 取端子高度）。
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Waypoint {
+    pub x_mm: f64,
+    pub z_mm: f64,
 }
 
 /// 编号起始角：back = -Z 侧，front = +Z 侧，left = -X 侧，right = +X 侧。
@@ -120,11 +160,14 @@ pub struct WiringSpec {
     pub main_negative_cell: Option<u32>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ManualLink {
     pub from_cell: u32,
     pub to_cell: u32,
+    /// 手绘拐点（空 = 直连）；长度按折线累加进校核/BOM。
+    #[serde(default)]
+    pub waypoints: Vec<Waypoint>,
 }
 
 /// 元器件：face 为所在面，u_mm/v_mm 为相对该面中心的偏移（mm）。
@@ -152,6 +195,12 @@ pub struct ComponentSpec {
     pub v_mm: f64,
     #[serde(default)]
     pub price_cny: f64,
+    /// 面内旋转（0/90/180/270），90/270 时宽高互换呈现。
+    #[serde(default)]
+    pub rotation_deg: f64,
+    /// 一键开孔生成的关联开孔 id（组件挪动时开孔跟随）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutout_id: Option<String>,
 }
 
 /// 面板开孔：u_mm/v_mm 为相对该面中心的偏移（mm）。
@@ -176,6 +225,12 @@ pub struct CutoutSpec {
     pub v_mm: f64,
     #[serde(default)]
     pub corner_radius_mm: f64,
+    /// 多边形顶点（相对开孔中心 u/v mm）；非空时轮廓以顶点为准（DXF/3D 同形）。
+    #[serde(default)]
+    pub points: Vec<Waypoint>,
+    /// 来源组件 id（一键开孔）或 'ref'（工件投影轮廓）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_id: Option<String>,
 }
 
 /// 包覆三层：pack 宽深各 +2*(三层和)，高 +三层和（顶部）。
@@ -468,6 +523,9 @@ pub struct Margins {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct BusbarSegment {
+    /// 手绘拐点回显（仅手工段，3D/接线图按折线渲染）。
+    #[serde(default)]
+    pub waypoints: Vec<Waypoint>,
     pub id: String,
     pub from_cell: u32,
     pub to_cell: u32,

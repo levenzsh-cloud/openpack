@@ -1,4 +1,4 @@
-//! PackEngine MCP Server 骨架：stdio JSON-RPC（MCP 协议子集），只读查/算工具。
+//! OpenPack MCP Server 骨架：stdio JSON-RPC（MCP 协议子集），只读查/算工具。
 //! 工具：design / reverse / current_selection / standard_cells。
 //! 写操作纪律（V1）：AI 生成方案默认草稿，预览—确认后落版，本骨架不落版。
 use serde_json::{json, Value};

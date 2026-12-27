@@ -88,4 +88,48 @@ eq('clamp inside', dm.clampDelta(13, 3, 1, 40), 3);
 eq('face mm snap', dm.snapMm(340 + dm.screenDeltaMm(50, 0, { x: 1, y: 0 }, 0.8) * 2), 420);
 eq('face mm min', dm.snapMm(10), 60);
 
+
+// 翻转极性 + 层偏移余量不对称
+const flipped = fb.designFallback({ ...base, flippedCells: [0] }, { balanceFixed: true });
+eq('flipped polarity', flipped.cells.find((c) => c.index === 0).polarity, -bl.cells.find((c) => c.index === 0).polarity);
+const offset = fb.designFallback({ ...base, layers: 2, layerOffsets: [{ xMm: 0, zMm: 0 }, { xMm: 40, zMm: -25 }] }, { balanceFixed: true });
+ok('layer offset margins', Math.abs((offset.marginsMm.left - offset.marginsMm.right) - 40) < 0.01
+  && Math.abs((offset.marginsMm.front - offset.marginsMm.back) - 25) < 0.01);
+const l0 = offset.cells.find((c) => c.layerIndex === 0 && c.seriesIndex === 0 && c.parallelIndex === 0);
+const l1 = offset.cells.find((c) => c.layerIndex === 1 && c.seriesIndex === 0 && c.parallelIndex === 0);
+ok('layer offset cells', Math.abs(l1.xMm - l0.xMm - 40) < 0.01 && Math.abs(l1.zMm - l0.zMm + 25) < 0.01);
+
+// 手绘拐点长度 + 单片覆盖温升
+const a0 = bl.cells.find((c) => c.index === 0), b0 = bl.cells.find((c) => c.index === 20);
+const drawn = fb.designFallback({ ...base, wiring: { removedSegmentIds: [], manualLinks: [{ fromCell: 0, toCell: 20, waypoints: [{ xMm: a0.xMm, zMm: b0.zMm }] }] } }, { balanceFixed: true });
+const drawnSeg = drawn.busbarSegments.find((x) => x.id === 'manual-0');
+ok('waypoint length', Math.abs(drawnSeg.lengthMm - (Math.abs(b0.zMm - a0.zMm) + Math.abs(b0.xMm - a0.xMm))) < 0.2);
+eq('waypoint echo', drawnSeg.waypoints.length, 1);
+const overridden = fb.designFallback({ ...base, segmentOverrides: { 'ser-0': { material: 'nickel', widthMm: 8, thicknessMm: 0.3 } } }, { balanceFixed: true });
+ok('segment override hotter', overridden.busbarSegments.find((x) => x.id === 'ser-0').temperatureRiseC
+  > bl.busbarSegments.find((x) => x.id === 'ser-0').temperatureRiseC * 3);
+
+// 多边形开孔顶点 DXF + 越界；组件旋转越界口径
+const poly = fb.designFallback({ ...base, cutouts: [{ id: 'kp', face: 'front', shape: 'polygon', widthMm: 80, heightMm: 40, uMm: 0, vMm: 0, cornerRadiusMm: 0,
+  points: [{ xMm: -40, zMm: -20 }, { xMm: 40, zMm: -20 }, { xMm: 20, zMm: 20 }, { xMm: -20, zMm: 20 }], sourceId: 'ref' }] }, { balanceFixed: true });
+ok('polygon dxf cut', poly.exports.dxf.includes('CUT'));
+ok('polygon in bounds', poly.checks.find((c) => c.id === 'str-3').status !== 'fail' || poly.marginsMm.left < 0);
+const rotComp = fb.designFallback({ ...base, components: [{ id: 'c1', kind: 'display', label: '显示屏', widthMm: 40, heightMm: 400, depthMm: 10, face: 'front', uMm: 0, vMm: 0, priceCny: 1, rotationDeg: 90 }] }, { balanceFixed: true });
+ok('rotated comp fits width', !rotComp.checks.find((c) => c.id === 'str-3').detail.includes('显示屏'));
+
+// 板面吸附：中线/贴边/自由
+eq('snap center', dm.snapFaceCoord(4, 100), { value: 0, snapped: true });
+eq('snap edge', dm.snapFaceCoord(96, 100), { value: 100, snapped: true });
+eq('snap free', dm.snapFaceCoord(50.4, 100), { value: 50, snapped: false });
+
+// 单颗自由移动 + 双并后串极性 + 箱体填0关校验
+const moved = fb.designFallback({ ...base, parallel: 2, cellOffsets: { '0': { xMm: 17, zMm: -9 } } }, { balanceFixed: true });
+const movedBase = fb.designFallback({ ...base, parallel: 2 }, { balanceFixed: true });
+const mc0 = moved.cells.find((c) => c.index === 0), mb0 = movedBase.cells.find((c) => c.index === 0);
+ok('cell offset pos', Math.abs(mc0.xMm - mb0.xMm - 17) < 0.01 && Math.abs(mc0.zMm - mb0.zMm + 9) < 0.01);
+ok('double parallel polarity', moved.cells.filter((c) => c.seriesIndex === 0).every((c) => c.polarity === 1)
+  && moved.cells.filter((c) => c.seriesIndex === 1).every((c) => c.polarity === -1));
+const encOff = fb.designFallback({ ...base, enclosure: { ...base.enclosure, innerWidthMm: 0 } }, { balanceFixed: true });
+ok('enclosure zero disables fit check', encOff.marginsMm.left === 999 && encOff.checks.find((c) => c.id === 'str-1').status !== 'fail');
+
 console.log(`WEB LOGIC OK ${pass} assertions`);

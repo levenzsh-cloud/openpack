@@ -1,4 +1,4 @@
-# PackEngine 进度
+# OpenPack 进度
 - [x] S0 骨架：monorepo、contract v1、gate 脚本（fmt+clippy零警告+test+wasm+一致性+前端build）
 - [x] S1 引擎 MVP：排布(直/错/BestFit枚举)、走线逐段校核、线序pinout、膨胀公差、支架/汇流片(材质可选)/辅料BOM、阶梯报价防漏项、DXF/STL/接线SVG/1:1纸样/报告导出、体检数据、需求反推、电流选型、红旗、超容公式预置；7单测绿
 - [x] S2 Web端：四屏、shadcn三栏可拖动(react-resizable-panels)、Three.js真3D、HUD五格、体检中心、⌘K、分享链接#p=、本地工程库、PWA、手机抽屉；WASM引擎已接入(dist含engine-pkg)，TS兜底降级明示
@@ -17,3 +17,4 @@
 - 推送规则：迭代中不推远程（避免审批打断），Web最终确定后一次性 snapshot 推 easyspace-ai/openpack
 - [x] Web缺口审计+补齐（对照3dpack 74项+增量21，docs/gap-audit.md）：P0 360°旋转(极角0..π)+视图组(等轴/前/后/顶/底/左/右/适配)+ViewCube、拖箭头三向真应用(红+Y引擎多层)+×N mm标注+琥珀角点改行列、顶栏箱体(拖面手柄5mm吸附/透明度)/标注(尺寸线+编号/铜排开关)/接线(点删铜排/端子A→B手工连/落点/恢复全部)/测量(点两颗中心距)、反推弹窗+导入顶栏入口；P1 多包并排/分层/复制、编号手改锁定、Shift框选多选+Del删除、起始角×走向、跨行抬升Z型、元器件六件套+BMS贴面/环氧垫、面板开孔四轮廓+展开预览+DXF四图层、包覆三层+剖切滑杆、截图PNG、预设分组批量、新建/打开/保存单文件工程、重做、电芯品牌/参数筛选/cm切换/自建全字段、参考件缩放、车间包分件STL、装配三段时序。引擎契约增补 layers/packs/startCorner/flow/terminalSameSide/customNumbers/excludedCells/wiring/components/cutouts/wrap+板厚折弯K，Rust/TS同口径，segment/check id对齐，WASM输出归一化适配。P2后置：多语言/STEP写出/云端库/OBJ/软包刀片/单颗自由摆放/每包独立参数/GIF/BMS自由拖（理由见审计文档）。
 - 验证：gate全绿（fmt/clippy零警告/cargo test 19/19/WASM/一致性CONSISTENCY OK/前端build零错误，主包951kB gzip271kB）；scripts/web-logic-test.mjs 21断言绿；web-smoke OK。浏览器手感未验（本机无浏览器）：360°拖转到底部、拖箭头/角点/拖面手势、框选、接线点选、测量点选、截图下载需Mac实机点验。
+- [x] 视频A/B缺口补齐（2026-12-27）：组件XYZ拖动吸附贴面+一键开孔跟随+滑杆双通道、开孔板面拖动+顶点编辑+工件投影轮廓开孔、手绘连接线拐点预览/双击完成、单片弯折旋转延长、单颗自由移动(cellOffsets)、Ctrl多选并联、保护板自动落面+拖动吸附、层间横移、显示控制/模块清单/顶栏底栏、品牌OpenPack排芯+logo深浅版；超容本版不做（字段保留）。验证见gate/e2e记录（提交信息）。

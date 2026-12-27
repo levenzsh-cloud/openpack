@@ -69,12 +69,15 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
       const off = input.arrangement === 'staggered' && row % 2 === 1 ? pitchX / 2 : 0;
       const localX = (col - (cols - 1) / 2) * pitchX + off - (input.arrangement === 'staggered' ? pitchX / 4 : 0);
       const packOffX = (pack - (packs - 1) / 2) * (singleW + PACK_GAP_MM);
+      const loff = input.layerOffsets[layer] ?? { xMm: 0, zMm: 0 };
+      const coff = input.cellOffsets[String(index)] ?? { xMm: 0, zMm: 0 };
+      const basePol = input.terminalSameSide ? 1 : (s % 2 === 0 ? 1 : -1);
       cells.push({
         index, seriesIndex: s, parallelIndex: p, layerIndex: layer, packIndex: pack, label: labels.get(index),
-        xMm: r2(mirrorX * localX + packOffX),
-        zMm: r2(mirrorZ * (row - (rows - 1) / 2) * pitchZ),
+        xMm: r2(mirrorX * localX + packOffX + loff.xMm + coff.xMm),
+        zMm: r2(mirrorZ * (row - (rows - 1) / 2) * pitchZ + loff.zMm + coff.zMm),
         yMm: r2(layer * (cell.heightMm + LAYER_GAP_MM)),
-        polarity: input.terminalSameSide ? 1 : (s % 2 === 0 ? 1 : -1),
+        polarity: (input.flippedCells.includes(index) ? -basePol : basePol) as 1 | -1,
       });
     }
   const cellByIndex = new Map(cells.map((c) => [c.index, c]));
@@ -82,21 +85,39 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
   const capacityAh = r2(P * layers * packs * cell.capacityAh);
   const energyKwh = r2((voltageV * capacityAh) / 1000);
   const enc = input.enclosure;
-  const marginsMm = { left: r2((enc.innerWidthMm - packWidthMm) / 2), right: r2((enc.innerWidthMm - packWidthMm) / 2), front: r2((enc.innerDepthMm - packDepthMm) / 2), back: r2((enc.innerDepthMm - packDepthMm) / 2), top: r2(enc.innerHeightMm - packHeightMm), bottom: 0 };
+  const offs = Array.from({ length: layers }, (_, l) => input.layerOffsets[l] ?? { xMm: 0, zMm: 0 });
+  const encOn = enc.innerWidthMm > 0 && enc.innerDepthMm > 0 && enc.innerHeightMm > 0;
+  const marginsMm = !encOn
+    ? { left: 999, right: 999, front: 999, back: 999, top: 999, bottom: 0 }
+    : {
+    left: r2((enc.innerWidthMm - packWidthMm) / 2 + Math.min(0, ...offs.map((o) => o.xMm))),
+    right: r2((enc.innerWidthMm - packWidthMm) / 2 - Math.max(0, ...offs.map((o) => o.xMm))),
+    front: r2((enc.innerDepthMm - packDepthMm) / 2 - Math.max(0, ...offs.map((o) => o.zMm))),
+    back: r2((enc.innerDepthMm - packDepthMm) / 2 + Math.min(0, ...offs.map((o) => o.zMm))),
+    top: r2(enc.innerHeightMm - packHeightMm), bottom: 0,
+  };
 
   // 汇流片逐段（每包每层一套，id 后缀 -L{layer}P{pack}，单层单包不加）
   const meta = MATERIAL_META[input.busbar.material];
   const areaMm2 = input.busbar.widthMm * input.busbar.thicknessMm;
-  const seg = (id: string, from: number, to: number, kind: BusbarSegment['kind'], cur: number): BusbarSegment | null => {
+  const seg = (id: string, from: number, to: number, kind: BusbarSegment['kind'], cur: number, waypoints?: { xMm: number; zMm: number }[]): BusbarSegment | null => {
     const a = cellByIndex.get(from), b = cellByIndex.get(to);
     if (!a || !b) return null;
-    const len = Math.max(18, Math.hypot(a.xMm - b.xMm, a.zMm - b.zMm, a.yMm - b.yMm));
-    const resistance = (meta.resistivity * (len / 1000)) / (areaMm2 * 1e-6);
+    let len: number;
+    if (waypoints?.length) {
+      const pts = [{ xMm: a.xMm, zMm: a.zMm }, ...waypoints, { xMm: b.xMm, zMm: b.zMm }];
+      len = Math.max(18, pts.reduce((acc, pt, i) => (i ? acc + Math.hypot(pt.xMm - pts[i - 1].xMm, pt.zMm - pts[i - 1].zMm) : acc), 0));
+    } else len = Math.max(18, Math.hypot(a.xMm - b.xMm, a.zMm - b.zMm, a.yMm - b.yMm));
+    const ov = input.segmentOverrides[id];
+    const m = ov?.material ? MATERIAL_META[ov.material] : meta;
+    const area = (ov?.widthMm ?? input.busbar.widthMm) * (ov?.thicknessMm ?? input.busbar.thicknessMm);
+    const resistance = (m.resistivity * (len / 1000)) / (area * 1e-6);
     const dropMv = cur * resistance * 1000;
-    const density = cur / areaMm2;
-    const rise = r2(Math.pow(density / meta.ampPerMm2, 2) * 28);
-    return { id, fromCell: from, toCell: to, kind, lengthMm: r2(len), currentA: r2(cur), voltageDropMv: r2(dropMv), temperatureRiseC: rise, status: density > meta.ampPerMm2 ? 'fail' : density > meta.ampPerMm2 * 0.75 ? 'warn' : 'pass' };
+    const density = cur / area;
+    const rise = r2(Math.pow(density / m.ampPerMm2, 2) * 28);
+    return { id, fromCell: from, toCell: to, kind, waypoints, lengthMm: r2(len), currentA: r2(cur), voltageDropMv: r2(dropMv), temperatureRiseC: rise, status: density > m.ampPerMm2 ? 'fail' : density > m.ampPerMm2 * 0.75 ? 'warn' : 'pass' };
   };
+  void areaMm2;
   const idx = (pack: number, layer: number, s: number, p: number) => ((pack * layers + layer) * S + s) * P + p;
   const suffix = (pack: number, layer: number) => (layers * packs > 1 ? `-L${layer}P${pack}` : '');
   const perUnitCurrent = input.loadCurrentA / (layers * packs);
@@ -126,7 +147,7 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
     const key = [Math.min(l.fromCell, l.toCell), Math.max(l.fromCell, l.toCell)].join('-');
     if (seenLink.has(key) || l.fromCell === l.toCell) return;
     seenLink.add(key);
-    const x = seg(`manual-${n}`, l.fromCell, l.toCell, 'series', perUnitCurrent);
+    const x = seg(`manual-${n}`, l.fromCell, l.toCell, 'series', perUnitCurrent, l.waypoints);
     if (x) busbarSegments.push(x);
   });
   const removed = new Set(input.wiring.removedSegmentIds);
@@ -173,8 +194,8 @@ export function designFallback(rawInput: DesignInput, opts?: { balanceFixed?: bo
   // 干涉：电芯越界、元器件/开孔越界
   const faceSize = (face: string): [number, number] => face === 'front' || face === 'back' ? [enc.innerWidthMm, enc.innerHeightMm]
     : face === 'left' || face === 'right' ? [enc.innerDepthMm, enc.innerHeightMm] : [enc.innerWidthMm, enc.innerDepthMm];
-  const compIssues = input.components.filter((c) => { const [fw, fh] = faceSize(c.face); return Math.abs(c.uMm) + c.widthMm / 2 > fw / 2 || Math.abs(c.vMm) + c.heightMm / 2 > fh / 2; });
-  const cutIssues = input.cutouts.filter((c) => { const [fw, fh] = faceSize(c.face); return Math.abs(c.uMm) + c.widthMm / 2 > fw / 2 || Math.abs(c.vMm) + c.heightMm / 2 > fh / 2; });
+  const compIssues = input.components.filter((c) => { const [fw, fh] = faceSize(c.face); const rot = Math.round((c.rotationDeg ?? 0) / 90) % 2 !== 0; const w = rot ? c.heightMm : c.widthMm, h = rot ? c.widthMm : c.heightMm; return Math.abs(c.uMm) + w / 2 > fw / 2 || Math.abs(c.vMm) + h / 2 > fh / 2; });
+  const cutIssues = input.cutouts.filter((c) => { const [fw, fh] = faceSize(c.face); const hu = c.points?.length ? Math.max(...c.points.map((pt) => Math.abs(pt.xMm))) : c.widthMm / 2; const hv = c.points?.length ? Math.max(...c.points.map((pt) => Math.abs(pt.zMm))) : c.heightMm / 2; return Math.abs(c.uMm) + hu > fw / 2 || Math.abs(c.vMm) + hv > fh / 2; });
   const fitFail = marginsMm.left < 0 || marginsMm.front < 0 || marginsMm.top < 0;
   const swell = cell.form === 'prismatic' ? dep * 0.03 * P : 0.5;
   const checks: Check[] = [
@@ -250,8 +271,10 @@ function buildDxf(input: ReturnType<typeof normInput>, cells: DesignOutput['cell
     const cx = ox + c.uMm, cy = oy + c.vMm;
     if (c.shape === 'circle') parts.push(`0\nCIRCLE\n8\nCUT\n10\n${r2(cx)}\n20\n${r2(cy)}\n40\n${r2(c.widthMm / 2)}`);
     else if (c.shape === 'polygon') {
-      const pts = Array.from({ length: 6 }, (_, i) => [cx + (c.widthMm / 2) * Math.cos(i * Math.PI / 3), cy + (c.heightMm / 2) * Math.sin(i * Math.PI / 3)] as const);
-      pts.forEach((pt, i) => { const n = pts[(i + 1) % 6]; parts.push(line('CUT', pt[0], pt[1], n[0], n[1])); });
+      const pts = c.points?.length
+        ? c.points.map((pt) => [cx + pt.xMm, cy + pt.zMm] as const)
+        : Array.from({ length: 6 }, (_, i) => [cx + (c.widthMm / 2) * Math.cos(i * Math.PI / 3), cy + (c.heightMm / 2) * Math.sin(i * Math.PI / 3)] as const);
+      pts.forEach((pt, i) => { const n = pts[(i + 1) % pts.length]; parts.push(line('CUT', pt[0], pt[1], n[0], n[1])); });
     } else parts.push(...rect('CUT', cx - c.widthMm / 2, cy - c.heightMm / 2, c.widthMm, c.heightMm));
   }
   if (input.lidVent?.enabled) {

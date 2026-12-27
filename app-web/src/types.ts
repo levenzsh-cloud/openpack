@@ -1,13 +1,16 @@
 export type Arrangement = 'straight' | 'staggered';
 export type BusbarMaterial = 'copper' | 'nickel' | 'nickel-plated-steel' | 'copper-nickel' | 'aluminum';
 export type CheckStatus = 'pass' | 'warn' | 'fail';
-export interface CellSpec { id: string; name: string; brand?: string; chemistry: string; form: 'cylindrical' | 'prismatic'; diameterMm?: number; widthMm?: number; depthMm?: number; heightMm: number; capacityAh: number; nominalVoltageV: number; weightG: number; priceCny: number; internalResistanceMohm: number; capacitanceF?: number; terminalShape?: 'round' | 'square'; terminalPitchMm?: number; }
+export interface CellSpec { id: string; name: string; brand?: string; chemistry: string; form: 'cylindrical' | 'prismatic'; diameterMm?: number; widthMm?: number; depthMm?: number; heightMm: number; capacityAh: number; nominalVoltageV: number; weightG: number; priceCny: number; internalResistanceMohm: number; capacitanceF?: number; terminalShape?: 'round' | 'square'; terminalPitchMm?: number; terminalWidthMm?: number; terminalHeightMm?: number; terminalBossMm?: number; terminalEdgeMm?: number; ventWidthMm?: number; ventLengthMm?: number; ventBossMm?: number; ventOffsetUMm?: number; ventOffsetVMm?: number; }
 export type StartCorner = 'back-left' | 'back-right' | 'front-left' | 'front-right';
 export type FlowDir = 'row-first' | 'col-first';
 export type Face = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom';
-export interface PackComponent { id: string; kind: string; label: string; widthMm: number; heightMm: number; depthMm: number; face: Face; uMm: number; vMm: number; priceCny: number }
-export interface Cutout { id: string; face: Face; shape: 'rect' | 'round-rect' | 'circle' | 'polygon'; widthMm: number; heightMm: number; uMm: number; vMm: number; cornerRadiusMm: number }
-export interface WiringOverrides { removedSegmentIds: string[]; manualLinks: { fromCell: number; toCell: number }[]; mainPositiveCell?: number | null; mainNegativeCell?: number | null }
+export interface Waypoint { xMm: number; zMm: number }
+export interface PackComponent { id: string; kind: string; label: string; widthMm: number; heightMm: number; depthMm: number; face: Face; uMm: number; vMm: number; priceCny: number; rotationDeg?: number; cutoutId?: string }
+export interface Cutout { id: string; face: Face; shape: 'rect' | 'round-rect' | 'circle' | 'polygon'; widthMm: number; heightMm: number; uMm: number; vMm: number; cornerRadiusMm: number; points?: Waypoint[]; sourceId?: string }
+export interface ManualLink { fromCell: number; toCell: number; waypoints?: Waypoint[] }
+export interface SegmentOverride { material?: BusbarMaterial; widthMm?: number; thicknessMm?: number }
+export interface WiringOverrides { removedSegmentIds: string[]; manualLinks: ManualLink[]; mainPositiveCell?: number | null; mainNegativeCell?: number | null }
 export const COMPONENT_LIBRARY: Omit<PackComponent, 'id' | 'uMm' | 'vMm'>[] = [
   { kind: 'connector', label: '高压接插件', widthMm: 46, heightMm: 38, depthMm: 30, face: 'front', priceCny: 58 },
   { kind: 'display', label: '显示屏', widthMm: 72, heightMm: 48, depthMm: 14, face: 'front', priceCny: 86 },
@@ -15,6 +18,9 @@ export const COMPONENT_LIBRARY: Omit<PackComponent, 'id' | 'uMm' | 'vMm'>[] = [
   { kind: 'vent', label: '泄压阀', widthMm: 42, heightMm: 42, depthMm: 16, face: 'top', priceCny: 18 },
   { kind: 'breaker', label: '断路器', widthMm: 54, heightMm: 66, depthMm: 48, face: 'front', priceCny: 72 },
   { kind: 'estop', label: '急停开关', widthMm: 40, heightMm: 40, depthMm: 34, face: 'front', priceCny: 36 },
+  { kind: 'socket', label: '圆形接口', widthMm: 42, heightMm: 42, depthMm: 26, face: 'front', priceCny: 46 },
+  { kind: 'nameplate', label: '铭牌', widthMm: 90, heightMm: 36, depthMm: 2, face: 'front', priceCny: 12 },
+  { kind: 'handle-slot', label: '提手槽', widthMm: 110, heightMm: 28, depthMm: 18, face: 'top', priceCny: 22 },
 ];
 export interface DesignInput {
   schemaVersion: 1; scenario: string; targetVoltageV: number; targetCapacityAh: number; loadCurrentA: number; quantity: number;
@@ -29,8 +35,10 @@ export interface DesignInput {
   wrap?: { enabled: boolean; epoxyMm: number; foamMm: number; shellMm: number };
   bms?: { face: Face; widthMm: number; heightMm: number; thicknessMm: number; uMm: number; vMm: number; epoxyPad: boolean };
   lidVent?: { enabled: boolean; shape: 'circle' | 'square'; sizeMm: number };
+  flippedCells?: number[]; layerOffsets?: { xMm: number; zMm: number }[];
+  segmentOverrides?: Record<string, SegmentOverride>; cellOffsets?: Record<string, Waypoint>;
 }
-export const normInput = (i: DesignInput): Required<Pick<DesignInput, 'layers' | 'packs' | 'startCorner' | 'flow' | 'terminalSameSide' | 'customNumbers' | 'excludedCells' | 'wiring' | 'components' | 'cutouts' | 'wrap'>> & DesignInput => ({
+export const normInput = (i: DesignInput): Required<Pick<DesignInput, 'layers' | 'packs' | 'startCorner' | 'flow' | 'terminalSameSide' | 'customNumbers' | 'excludedCells' | 'wiring' | 'components' | 'cutouts' | 'wrap' | 'flippedCells' | 'layerOffsets' | 'segmentOverrides' | 'cellOffsets'>> & DesignInput => ({
   ...i,
   layers: Math.max(1, i.layers ?? 1), packs: Math.max(1, i.packs ?? 1),
   startCorner: i.startCorner ?? 'back-left', flow: i.flow ?? 'row-first',
@@ -39,9 +47,10 @@ export const normInput = (i: DesignInput): Required<Pick<DesignInput, 'layers' |
   wiring: { removedSegmentIds: [], manualLinks: [], ...(i.wiring ?? {}) },
   components: i.components ?? [], cutouts: i.cutouts ?? [],
   wrap: i.wrap ?? { enabled: true, epoxyMm: 1, foamMm: 2, shellMm: 1.5 },
+  flippedCells: i.flippedCells ?? [], layerOffsets: i.layerOffsets ?? [], segmentOverrides: i.segmentOverrides ?? {}, cellOffsets: i.cellOffsets ?? {},
 });
 export interface CellPos { index: number; seriesIndex: number; parallelIndex: number; xMm: number; zMm: number; yMm: number; polarity: 1 | -1; layerIndex?: number; packIndex?: number; label?: number }
-export interface BusbarSegment { id: string; fromCell: number; toCell: number; kind: 'series' | 'parallel' | 'main-positive' | 'main-negative'; lengthMm: number; currentA: number; voltageDropMv: number; temperatureRiseC: number; status: CheckStatus }
+export interface BusbarSegment { waypoints?: Waypoint[]; id: string; fromCell: number; toCell: number; kind: 'series' | 'parallel' | 'main-positive' | 'main-negative'; lengthMm: number; currentA: number; voltageDropMv: number; temperatureRiseC: number; status: CheckStatus }
 export interface Check { id: string; category: 'assembly' | 'structure' | 'electrical' | 'wiring' | 'drawing'; status: CheckStatus; title: string; detail: string; fix?: string }
 export interface BomItem { name: string; spec: string; quantity: number; unit: string; unitPriceCny: number; amountCny: number; source: 'owned' | 'purchase' }
 export interface DesignOutput {
@@ -71,6 +80,19 @@ export const CELL_LIBRARY: CellSpec[] = [
   { id: 'ncm-18650-3', name: '18650 三元 3Ah', brand: '松下', chemistry: 'NCM', form: 'cylindrical', diameterMm: 18, heightMm: 65, capacityAh: 3, nominalVoltageV: 3.6, weightG: 45, priceCny: 7.2, internalResistanceMohm: 22 },
   { id: 'lfp-prism-100', name: '方壳磷酸铁锂 100Ah', brand: '宁德时代', chemistry: 'LFP', form: 'prismatic', widthMm: 160, depthMm: 50, heightMm: 118, capacityAh: 100, nominalVoltageV: 3.2, weightG: 1950, priceCny: 185, internalResistanceMohm: 0.4 },
   { id: 'lfp-prism-280', name: '方壳磷酸铁锂 280Ah', brand: '宁德时代', chemistry: 'LFP', form: 'prismatic', widthMm: 174, depthMm: 72, heightMm: 207, capacityAh: 280, nominalVoltageV: 3.2, weightG: 5420, priceCny: 495, internalResistanceMohm: 0.25 },
+  { id: 'lfp-prism-86-catl', name: '方壳磷酸铁锂 86Ah', brand: '宁德时代', chemistry: 'LFP', form: 'prismatic', widthMm: 220, depthMm: 29, heightMm: 135, capacityAh: 86, nominalVoltageV: 3.2, weightG: 1650, priceCny: 168, internalResistanceMohm: 0.5 },
+  { id: 'lfp-prism-100-calb', name: '方壳磷酸铁锂 100Ah', brand: '中创新航', chemistry: 'LFP', form: 'prismatic', widthMm: 160, depthMm: 50, heightMm: 118, capacityAh: 100, nominalVoltageV: 3.2, weightG: 1920, priceCny: 182, internalResistanceMohm: 0.4 },
+  { id: 'lfp-prism-105-eve', name: '方壳磷酸铁锂 105Ah', brand: '亿纬', chemistry: 'LFP', form: 'prismatic', widthMm: 130, depthMm: 36, heightMm: 200, capacityAh: 105, nominalVoltageV: 3.2, weightG: 1980, priceCny: 190, internalResistanceMohm: 0.4 },
+  { id: 'lfp-prism-72-lishen', name: '方壳磷酸铁锂 72Ah', brand: '力神', chemistry: 'LFP', form: 'prismatic', widthMm: 148, depthMm: 27, heightMm: 132, capacityAh: 72, nominalVoltageV: 3.2, weightG: 1380, priceCny: 132, internalResistanceMohm: 0.6 },
+  { id: 'lfp-prism-280-envision', name: '方壳磷酸铁锂 280Ah', brand: '远景', chemistry: 'LFP', form: 'prismatic', widthMm: 174, depthMm: 72, heightMm: 207, capacityAh: 280, nominalVoltageV: 3.2, weightG: 5400, priceCny: 492, internalResistanceMohm: 0.25 },
+  { id: 'lfp-32140-gotion', name: '32140 磷酸铁锂 15Ah', brand: '国轩', chemistry: 'LFP', form: 'cylindrical', diameterMm: 32, heightMm: 140, capacityAh: 15, nominalVoltageV: 3.2, weightG: 292, priceCny: 28.5, internalResistanceMohm: 2.2 },
+  { id: 'ncm-prism-93-farasis', name: '方壳三元 93Ah', brand: '孚能', chemistry: 'NCM', form: 'prismatic', widthMm: 148, depthMm: 27, heightMm: 102, capacityAh: 93, nominalVoltageV: 3.65, weightG: 1650, priceCny: 310, internalResistanceMohm: 0.5 },
+  { id: 'lfp-prism-100-sunwoda', name: '方壳磷酸铁锂 100Ah', brand: '欣旺达', chemistry: 'LFP', form: 'prismatic', widthMm: 160, depthMm: 50, heightMm: 118, capacityAh: 100, nominalVoltageV: 3.2, weightG: 1940, priceCny: 184, internalResistanceMohm: 0.4 },
+  { id: 'lfp-prism-100-rept', name: '方壳磷酸铁锂 100Ah', brand: '瑞浦', chemistry: 'LFP', form: 'prismatic', widthMm: 160, depthMm: 50, heightMm: 118, capacityAh: 100, nominalVoltageV: 3.2, weightG: 1930, priceCny: 180, internalResistanceMohm: 0.42 },
+  { id: 'lfp-blade-byd', name: '刀片磷酸铁锂 138Ah（方壳近似）', brand: '比亚迪', chemistry: 'LFP', form: 'prismatic', widthMm: 960, depthMm: 14, heightMm: 90, capacityAh: 138, nominalVoltageV: 3.2, weightG: 2650, priceCny: 290, internalResistanceMohm: 0.3 },
+  { id: 'lfp-prism-100-svolt', name: '方壳磷酸铁锂 100Ah', brand: '蜂巢', chemistry: 'LFP', form: 'prismatic', widthMm: 160, depthMm: 50, heightMm: 118, capacityAh: 100, nominalVoltageV: 3.2, weightG: 1955, priceCny: 186, internalResistanceMohm: 0.4 },
+  { id: 'lfp-33140-greatpower', name: '33140 磷酸铁锂 15Ah', brand: '鹏辉', chemistry: 'LFP', form: 'cylindrical', diameterMm: 33, heightMm: 140, capacityAh: 15, nominalVoltageV: 3.2, weightG: 308, priceCny: 29, internalResistanceMohm: 2.1 },
+  { id: 'lfp-prism-100-ze', name: '方壳磷酸铁锂 100Ah', brand: '正力', chemistry: 'LFP', form: 'prismatic', widthMm: 160, depthMm: 50, heightMm: 118, capacityAh: 100, nominalVoltageV: 3.2, weightG: 1945, priceCny: 183, internalResistanceMohm: 0.4 },
 ];
 export const defaultInput = (): DesignInput => ({
   schemaVersion: 1, scenario: '叉车配重箱', targetVoltageV: 48, targetCapacityAh: 200, loadCurrentA: 120, quantity: 10,

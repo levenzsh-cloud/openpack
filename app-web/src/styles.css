@@ -227,3 +227,7 @@ main { flex: 1; min-height: 0; }
 .array-stepper button{width:26px;height:26px;border-radius:50%;border:1px solid var(--border);background:var(--surface2);color:var(--text);cursor:pointer;font-size:15px;line-height:1}
 .array-stepper button:hover:not(:disabled){border-color:var(--accent);color:var(--accent)}
 .array-stepper button:disabled{opacity:.35;cursor:not-allowed}
+.part-row.selected-row{outline:1px solid var(--accent,#4a90d9);border-radius:8px}
+
+.brand-logo { border-radius: 9px; display: block; }
+.status-bar { display: flex; gap: 18px; flex-wrap: wrap; padding: 6px 14px; font-size: 12px; opacity: .85; border-top: 1px solid var(--border, #2a3242); }

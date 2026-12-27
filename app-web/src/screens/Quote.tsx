@@ -46,7 +46,7 @@ export default function Quote() {
   const workshopZip = async () => {
     const zip = new JSZip();
     const failed = output.checks.filter((c) => c.status !== 'pass');
-    zip.file('说明.txt', `PackEngine 出车间包\n方案：${input.scenario} ${input.series}S${input.parallel}P ${output.metrics.voltageV}V ${output.metrics.capacityAh}Ah\n引擎：${output.engineVersion}（${s.engineMode === 'wasm' ? 'WASM 引擎' : 'TS 兜底降级'}）\n校核未全过项：\n${failed.length ? failed.map((c) => `- [${c.status}] ${c.title}：${c.detail}`).join('\n') : '无'}\n报价未含项：${unchecked.join('、') || '无'}`);
+    zip.file('说明.txt', `OpenPack 出车间包\n方案：${input.scenario} ${input.series}S${input.parallel}P ${output.metrics.voltageV}V ${output.metrics.capacityAh}Ah\n引擎：${output.engineVersion}（${s.engineMode === 'wasm' ? 'WASM 引擎' : 'TS 兜底降级'}）\n校核未全过项：\n${failed.length ? failed.map((c) => `- [${c.status}] ${c.title}：${c.detail}`).join('\n') : '无'}\n报价未含项：${unchecked.join('、') || '无'}`);
     zip.file('工程报告.html', output.exports.reportHtml);
     zip.file('接线示意图.svg', output.wiring.svg);
     zip.file('汇流排1比1纸样.html', output.exports.busbarTemplateHtml);

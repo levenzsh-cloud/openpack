@@ -1,4 +1,4 @@
-//! PackEngine 确定性工程引擎：纯函数、无 IO、无 UI 依赖。
+//! OpenPack 确定性工程引擎：纯函数、无 IO、无 UI 依赖。
 //! 同一份代码编译为 WASM（Web/桌面）与原生库（MCP/服务端），保证三端一致。
 use engine_schema::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -327,17 +327,34 @@ pub fn design(input: &DesignInput) -> DesignOutput {
                         - ((cols - 1) as f64 * pitch_x + stagger_max) / 2.0;
                     let pack_offset = (pack as f64 - (packs - 1) as f64 / 2.0) * (single_w + 20.0);
                     let z_single = row as f64 * pitch_z - (rows - 1) as f64 * pitch_z / 2.0;
+                    let off = input
+                        .layer_offsets
+                        .get(layer as usize)
+                        .copied()
+                        .unwrap_or_default();
+                    let cell_off = input
+                        .cell_offsets
+                        .get(&index.to_string())
+                        .copied()
+                        .unwrap_or_default();
+                    let base_polarity = if input.terminal_same_side || series_index % 2 == 0 {
+                        1
+                    } else {
+                        -1
+                    };
                     cells.push(PlacedCell {
                         index,
                         series_index,
                         parallel_index,
-                        x_mm: round2(mirror_x * (x_single + pack_offset)),
-                        z_mm: round2(mirror_z * z_single),
+                        x_mm: round2(
+                            mirror_x * (x_single + pack_offset) + off.x_mm + cell_off.x_mm,
+                        ),
+                        z_mm: round2(mirror_z * z_single + off.z_mm + cell_off.z_mm),
                         y_mm: round2(layer as f64 * (cell.height_mm + 14.0)),
-                        polarity: if input.terminal_same_side || series_index % 2 == 0 {
-                            1
+                        polarity: if input.flipped_cells.contains(&index) {
+                            -base_polarity
                         } else {
-                            -1
+                            base_polarity
                         },
                         layer_index: layer,
                         pack_index: pack,
@@ -348,13 +365,44 @@ pub fn design(input: &DesignInput) -> DesignOutput {
         }
     }
 
-    let margins = Margins {
-        left: round2((input.enclosure.inner_width_mm - pack_w) / 2.0),
-        right: round2((input.enclosure.inner_width_mm - pack_w) / 2.0),
-        front: round2((input.enclosure.inner_depth_mm - pack_d) / 2.0),
-        back: round2((input.enclosure.inner_depth_mm - pack_d) / 2.0),
-        top: round2(input.enclosure.inner_height_mm - pack_h),
-        bottom: 0.0,
+    let (off_min_x, off_max_x, off_min_z, off_max_z) = (0..layers).fold(
+        (0.0f64, 0.0f64, 0.0f64, 0.0f64),
+        |(mnx, mxx, mnz, mxz), l| {
+            let o = input
+                .layer_offsets
+                .get(l as usize)
+                .copied()
+                .unwrap_or_default();
+            (
+                mnx.min(o.x_mm),
+                mxx.max(o.x_mm),
+                mnz.min(o.z_mm),
+                mxz.max(o.z_mm),
+            )
+        },
+    );
+    // 箱体约束：三项尺寸均 >0 才校验，任一填 0 关闭（余量记大值通过）
+    let enc_on = input.enclosure.inner_width_mm > 0.0
+        && input.enclosure.inner_depth_mm > 0.0
+        && input.enclosure.inner_height_mm > 0.0;
+    let margins = if enc_on {
+        Margins {
+            left: round2((input.enclosure.inner_width_mm - pack_w) / 2.0 + off_min_x),
+            right: round2((input.enclosure.inner_width_mm - pack_w) / 2.0 - off_max_x),
+            front: round2((input.enclosure.inner_depth_mm - pack_d) / 2.0 - off_max_z),
+            back: round2((input.enclosure.inner_depth_mm - pack_d) / 2.0 + off_min_z),
+            top: round2(input.enclosure.inner_height_mm - pack_h),
+            bottom: 0.0,
+        }
+    } else {
+        Margins {
+            left: 999.0,
+            right: 999.0,
+            front: 999.0,
+            back: 999.0,
+            top: 999.0,
+            bottom: 0.0,
+        }
     };
 
     // 走线与逐段校核
@@ -501,21 +549,44 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                 kind: SegmentKind,
                 current: f64,
                 length_override: Option<f64>,
+                waypoints: &[Waypoint],
                 segs: &mut Vec<BusbarSegment>| {
         let (Some(a), Some(b)) = (by_index.get(&from), by_index.get(&to)) else {
             return;
         };
         let length = length_override.unwrap_or_else(|| {
-            ((a.x_mm - b.x_mm).powi(2) + (a.y_mm - b.y_mm).powi(2) + (a.z_mm - b.z_mm).powi(2))
-                .sqrt()
-                .max(18.0)
+            if waypoints.is_empty() {
+                ((a.x_mm - b.x_mm).powi(2) + (a.y_mm - b.y_mm).powi(2) + (a.z_mm - b.z_mm).powi(2))
+                    .sqrt()
+                    .max(18.0)
+            } else {
+                // 手绘折线：端子 -> 拐点... -> 端子，平面累加
+                let mut pts = vec![(a.x_mm, a.z_mm)];
+                pts.extend(waypoints.iter().map(|w| (w.x_mm, w.z_mm)));
+                pts.push((b.x_mm, b.z_mm));
+                pts.windows(2)
+                    .map(|w| ((w[1].0 - w[0].0).powi(2) + (w[1].1 - w[0].1).powi(2)).sqrt())
+                    .sum::<f64>()
+                    .max(18.0)
+            }
         });
-        let area = (input.busbar.width_mm * input.busbar.thickness_mm).max(0.01);
-        let resistance = input.busbar.material.resistivity() * (length / 1000.0) / area; // Ω
+        let ov = input
+            .segment_overrides
+            .get(&id)
+            .copied()
+            .unwrap_or_default();
+        let material = ov.material.unwrap_or(input.busbar.material);
+        let seg_w = ov.width_mm.unwrap_or(input.busbar.width_mm).max(1.0);
+        let seg_t = ov
+            .thickness_mm
+            .unwrap_or(input.busbar.thickness_mm)
+            .max(0.05);
+        let area = (seg_w * seg_t).max(0.01);
+        let resistance = material.resistivity() * (length / 1000.0) / area; // Ω
         let drop_mv = current * resistance * 1000.0;
         // 温升工程估算：功率密度经验式，口径透明，界面标注估算
         let power_w = current * current * resistance;
-        let rise = power_w * 28.0 / input.busbar.width_mm.max(1.0);
+        let rise = power_w * 28.0 / seg_w;
         let status = if rise > 45.0 || drop_mv > 120.0 {
             CheckStatus::Fail
         } else if rise > 28.0 || drop_mv > 60.0 {
@@ -524,6 +595,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
             CheckStatus::Pass
         };
         segs.push(BusbarSegment {
+            waypoints: waypoints.to_vec(),
             id,
             from_cell: from,
             to_cell: to,
@@ -556,6 +628,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                         SegmentKind::Parallel,
                         input.load_current_a / (p as f64 * blocks),
                         None,
+                        &[],
                         &mut segs,
                     );
                 }
@@ -570,6 +643,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                     SegmentKind::Series,
                     input.load_current_a / blocks,
                     None,
+                    &[],
                     &mut segs,
                 );
             }
@@ -596,6 +670,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                 SegmentKind::MainPositive,
                 input.load_current_a / blocks,
                 Some(90.0),
+                &[],
                 &mut segs,
             );
             push(
@@ -605,6 +680,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
                 SegmentKind::MainNegative,
                 input.load_current_a / blocks,
                 Some(90.0),
+                &[],
                 &mut segs,
             );
         }
@@ -618,6 +694,7 @@ fn build_segments(input: &DesignInput, cells: &[PlacedCell]) -> Vec<BusbarSegmen
             SegmentKind::Series,
             input.load_current_a,
             None,
+            &link.waypoints,
             &mut segs,
         );
     }
@@ -1066,8 +1143,13 @@ fn build_checks(
         match face_dims(input, &comp.face) {
             None => issues.push(format!("元器件 {} 面 '{}' 无效", name, comp.face)),
             Some((face_w, face_h)) => {
-                if comp.u_mm.abs() + comp.width_mm / 2.0 > face_w / 2.0 + 0.01
-                    || comp.v_mm.abs() + comp.height_mm / 2.0 > face_h / 2.0 + 0.01
+                let (cw2, ch2) = if (comp.rotation_deg / 90.0).round() as i64 % 2 != 0 {
+                    (comp.height_mm, comp.width_mm)
+                } else {
+                    (comp.width_mm, comp.height_mm)
+                };
+                if comp.u_mm.abs() + cw2 / 2.0 > face_w / 2.0 + 0.01
+                    || comp.v_mm.abs() + ch2 / 2.0 > face_h / 2.0 + 0.01
                 {
                     issues.push(format!("元器件 {} 在 {} 面越界", name, comp.face));
                 }
@@ -1105,8 +1187,22 @@ fn build_checks(
         match face_dims(input, &cut.face) {
             None => issues.push(format!("开孔 {} 面 '{}' 无效", cut.id, cut.face)),
             Some((face_w, face_h)) => {
-                if cut.u_mm.abs() + cut.width_mm / 2.0 > face_w / 2.0 + 0.01
-                    || cut.v_mm.abs() + cut.height_mm / 2.0 > face_h / 2.0 + 0.01
+                let (half_u, half_v) = if cut.points.is_empty() {
+                    (cut.width_mm / 2.0, cut.height_mm / 2.0)
+                } else {
+                    (
+                        cut.points
+                            .iter()
+                            .map(|pt| pt.x_mm.abs())
+                            .fold(0.0, f64::max),
+                        cut.points
+                            .iter()
+                            .map(|pt| pt.z_mm.abs())
+                            .fold(0.0, f64::max),
+                    )
+                };
+                if cut.u_mm.abs() + half_u > face_w / 2.0 + 0.01
+                    || cut.v_mm.abs() + half_v > face_h / 2.0 + 0.01
                 {
                     issues.push(format!("开孔 {} 在 {} 面越界", cut.id, cut.face));
                 }
@@ -1614,16 +1710,29 @@ fn enclosure_dxf(input: &DesignInput, pack_w: f64, pack_d: f64) -> String {
                 ));
             }
             "polygon" => {
-                // 六边形近似
-                let pts: Vec<(f64, f64)> = (0..6)
-                    .map(|i| {
-                        let a = std::f64::consts::FRAC_PI_3 * i as f64;
-                        (cx + cw / 2.0 * a.cos(), cy + ch / 2.0 * a.sin())
-                    })
-                    .collect();
-                for i in 0..6 {
+                // 有顶点（手绘/工件投影）按顶点同形输出；无顶点六边形近似。
+                // 顶点坐标为面内 (u,v)，按面映射到展开坐标的轴向/符号。
+                let pts: Vec<(f64, f64)> = if cut.points.is_empty() {
+                    (0..6)
+                        .map(|i| {
+                            let a = std::f64::consts::FRAC_PI_3 * i as f64;
+                            (cx + cw / 2.0 * a.cos(), cy + ch / 2.0 * a.sin())
+                        })
+                        .collect()
+                } else {
+                    cut.points
+                        .iter()
+                        .map(|pt| match cut.face.as_str() {
+                            "front" => (cx + pt.x_mm, cy - pt.z_mm),
+                            "left" => (cx - pt.z_mm, cy + pt.x_mm),
+                            "right" => (cx + pt.z_mm, cy + pt.x_mm),
+                            _ => (cx + pt.x_mm, cy + pt.z_mm),
+                        })
+                        .collect()
+                };
+                for i in 0..pts.len() {
                     let (x1, y1) = pts[i];
-                    let (x2, y2) = pts[(i + 1) % 6];
+                    let (x2, y2) = pts[(i + 1) % pts.len()];
                     dxf_line(&mut s, "CUT", x1, y1, x2, y2);
                 }
             }
@@ -1657,7 +1766,7 @@ fn enclosure_dxf(input: &DesignInput, pack_w: f64, pack_d: f64) -> String {
     } else {
         2.0 * wall + d + 12.0
     };
-    s.push_str(&format!("0\nTEXT\n8\nANNOTATION\n10\n{:.2}\n20\n{:.2}\n40\n8\n1\nPackEngine unfold {:.0}x{:.0}x{:.0}mm plate t={}mm bend r={}mm K={} BA={:.2}mm wall-flat={:.2}mm\n0\nENDSEC\n0\nEOF\n",
+    s.push_str(&format!("0\nTEXT\n8\nANNOTATION\n10\n{:.2}\n20\n{:.2}\n40\n8\n1\nOpenPack unfold {:.0}x{:.0}x{:.0}mm plate t={}mm bend r={}mm K={} BA={:.2}mm wall-flat={:.2}mm\n0\nENDSEC\n0\nEOF\n",
         wall, annotation_y, w, d, h, t, r_bend, e.k_factor, bend_allowance, wall));
     s
 }
@@ -1752,7 +1861,7 @@ fn report_html(input: &DesignInput, m: &Metrics, checks: &[Check], bom: &[BomLin
             )
         })
         .collect();
-    format!("<!doctype html><html lang=\"zh\"><meta charset=\"utf-8\"><title>工程报告</title><style>body{{font-family:sans-serif;margin:32px;color:#17202a}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #ccd;padding:6px 10px;text-align:left}}</style><h1>PackEngine 工程报告</h1><p>{} · {}S{}P · {:.1}V {:.0}Ah {:.2}kWh · {} 颗 · {:.0}×{:.0}×{:.0}mm · {:.1}kg · 成本 ¥{:.0}</p><h2>体检</h2><table>{}</table><h2>BOM</h2><table>{}</table><p>快速模型为初筛，制造前请人工复核。</p></html>",
+    format!("<!doctype html><html lang=\"zh\"><meta charset=\"utf-8\"><title>工程报告</title><style>body{{font-family:sans-serif;margin:32px;color:#17202a}}table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #ccd;padding:6px 10px;text-align:left}}</style><h1>OpenPack 工程报告</h1><p>{} · {}S{}P · {:.1}V {:.0}Ah {:.2}kWh · {} 颗 · {:.0}×{:.0}×{:.0}mm · {:.1}kg · 成本 ¥{:.0}</p><h2>体检</h2><table>{}</table><h2>BOM</h2><table>{}</table><p>快速模型为初筛，制造前请人工复核。</p></html>",
         input.scenario, input.series, input.parallel, m.voltage_v, m.capacity_ah, m.energy_kwh, m.cell_count, m.pack_width_mm, m.pack_depth_mm, m.pack_height_mm, m.weight_kg, m.cost_cny, check_rows, bom_rows)
 }
 
@@ -1817,6 +1926,10 @@ mod tests {
             components: Vec::new(),
             cutouts: Vec::new(),
             wrap: WrapSpec::default(),
+            flipped_cells: Vec::new(),
+            layer_offsets: Vec::new(),
+            segment_overrides: BTreeMap::new(),
+            cell_offsets: BTreeMap::new(),
         }
     }
 
@@ -2081,6 +2194,7 @@ mod tests {
         input.wiring.manual_links = vec![ManualLink {
             from_cell: 2,
             to_cell: 5,
+            waypoints: Vec::new(),
         }];
         input.wiring.main_positive_cell = Some(10);
         input.wiring.main_negative_cell = Some(1);
@@ -2150,6 +2264,7 @@ mod tests {
                 u_mm: 0.0,
                 v_mm: 0.0,
                 corner_radius_mm: 0.0,
+                ..Default::default()
             },
             CutoutSpec {
                 id: "c2".into(),
@@ -2160,6 +2275,7 @@ mod tests {
                 u_mm: 10.0,
                 v_mm: 0.0,
                 corner_radius_mm: 0.0,
+                ..Default::default()
             },
             CutoutSpec {
                 id: "c3".into(),
@@ -2170,6 +2286,7 @@ mod tests {
                 u_mm: 0.0,
                 v_mm: 0.0,
                 corner_radius_mm: 0.0,
+                ..Default::default()
             },
             CutoutSpec {
                 id: "c4".into(),
@@ -2180,6 +2297,7 @@ mod tests {
                 u_mm: 0.0,
                 v_mm: 100.0,
                 corner_radius_mm: 6.0,
+                ..Default::default()
             },
         ];
         let out = design(&input);
@@ -2220,6 +2338,7 @@ mod tests {
             // v 相对面中心：箱高 600，包高约 175，v=-220 使投影压在包体高度内
             v_mm: -220.0,
             price_cny: 58.0,
+            ..Default::default()
         }];
         let out = design(&input);
         let line = out.bom.iter().find(|b| b.name == "高压接插件").unwrap();
@@ -2259,6 +2378,143 @@ mod tests {
             .unwrap()
             .spec
             .contains("环氧板1mm/泡棉2mm/外壳1.5mm"));
+    }
+
+    #[test]
+    fn flipped_polarity_and_layer_offset_margins() {
+        let mut input = small_input();
+        input.layers = 2;
+        input.flipped_cells = vec![0];
+        input.layer_offsets = vec![
+            LayerOffset {
+                x_mm: 0.0,
+                z_mm: 0.0,
+            },
+            LayerOffset {
+                x_mm: 40.0,
+                z_mm: -25.0,
+            },
+        ];
+        let out = design(&input);
+        let c0 = out.cells.iter().find(|c| c.index == 0).unwrap();
+        assert_eq!(c0.polarity, -1, "翻转极性取反");
+        let l0 = out
+            .cells
+            .iter()
+            .find(|c| c.layer_index == 0 && c.series_index == 0 && c.parallel_index == 0)
+            .unwrap();
+        let l1 = out
+            .cells
+            .iter()
+            .find(|c| c.layer_index == 1 && c.series_index == 0 && c.parallel_index == 0)
+            .unwrap();
+        assert!((l1.x_mm - l0.x_mm - 40.0).abs() < 0.01);
+        assert!((l1.z_mm - l0.z_mm + 25.0).abs() < 0.01);
+        assert!((out.margins_mm.left - out.margins_mm.right - 40.0).abs() < 0.01);
+        assert!((out.margins_mm.front - out.margins_mm.back - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn manual_waypoints_length_and_segment_override() {
+        let mut input = small_input();
+        let base = design(&input);
+        let a = base.cells.iter().find(|c| c.index == 0).unwrap().clone();
+        let b = base.cells.iter().find(|c| c.index == 11).unwrap().clone();
+        input.wiring.manual_links = vec![ManualLink {
+            from_cell: 0,
+            to_cell: 11,
+            waypoints: vec![Waypoint {
+                x_mm: a.x_mm,
+                z_mm: b.z_mm,
+            }],
+        }];
+        input.segment_overrides.insert(
+            "manual-0".into(),
+            SegmentOverride {
+                material: Some(BusbarMaterial::Nickel),
+                width_mm: Some(10.0),
+                thickness_mm: Some(0.5),
+            },
+        );
+        let out = design(&input);
+        let manual = out
+            .busbar_segments
+            .iter()
+            .find(|s| s.id == "manual-0")
+            .unwrap();
+        let expect = (b.z_mm - a.z_mm).abs() + (b.x_mm - a.x_mm).abs();
+        assert!(
+            (manual.length_mm - expect).abs() < 0.1,
+            "折线长度 {} vs {}",
+            manual.length_mm,
+            expect
+        );
+        assert_eq!(manual.waypoints.len(), 1);
+        assert!(manual.temperature_rise_c > 5.0);
+    }
+
+    #[test]
+    fn polygon_cutout_points_dxf_and_bounds() {
+        let mut input = small_input();
+        input.cutouts = vec![CutoutSpec {
+            id: "cut-poly".into(),
+            face: "front".into(),
+            shape: "polygon".into(),
+            width_mm: 80.0,
+            height_mm: 40.0,
+            points: vec![
+                Waypoint {
+                    x_mm: -40.0,
+                    z_mm: -20.0,
+                },
+                Waypoint {
+                    x_mm: 40.0,
+                    z_mm: -20.0,
+                },
+                Waypoint {
+                    x_mm: 20.0,
+                    z_mm: 20.0,
+                },
+                Waypoint {
+                    x_mm: -20.0,
+                    z_mm: 20.0,
+                },
+            ],
+            ..Default::default()
+        }];
+        let out = design(&input);
+        assert!(out.exports.dxf.contains("CUT"));
+        assert_eq!(check_status(&out, "str-3").status, CheckStatus::Pass);
+        input.cutouts[0].u_mm = 10000.0;
+        let out2 = design(&input);
+        assert_eq!(check_status(&out2, "str-3").status, CheckStatus::Fail);
+    }
+
+    #[test]
+    fn single_cell_offset_and_double_parallel_polarity() {
+        let mut input = small_input();
+        input.parallel = 2;
+        input.cell_offsets.insert(
+            "0".into(),
+            Waypoint {
+                x_mm: 17.0,
+                z_mm: -9.0,
+            },
+        );
+        let out = design(&input);
+        let c0 = out.cells.iter().find(|c| c.index == 0).unwrap();
+        let c1 = out.cells.iter().find(|c| c.index == 1).unwrap();
+        // 双并后串：同一串组两颗同极性，相邻串组翻转
+        assert_eq!(c0.polarity, 1);
+        assert_eq!(c1.polarity, 1);
+        let s1: Vec<_> = out.cells.iter().filter(|c| c.series_index == 1).collect();
+        assert!(s1.iter().all(|c| c.polarity == -1));
+        let mut base_input = small_input();
+        base_input.parallel = 2;
+        let base = design(&base_input);
+        let b0 = base.cells.iter().find(|c| c.index == 0).unwrap();
+        assert!((c0.x_mm - b0.x_mm - 17.0).abs() < 0.01);
+        assert!((c0.z_mm - b0.z_mm + 9.0).abs() < 0.01);
     }
 
     #[test]

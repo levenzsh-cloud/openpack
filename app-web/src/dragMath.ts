@@ -35,3 +35,10 @@ export function screenDeltaMm(dxPx: number, dyPx: number, dir: Vec2, mmPerPx: nu
 export function snapMm(value: number, snap = 5, min = 60): number {
   return Math.max(min, Math.round(value / snap) * snap);
 }
+
+/** 板面拖动吸附：中线（0）与贴边（±edge）6mm 内吸附，返回吸附后值与是否吸附。 */
+export function snapFaceCoord(value: number, edge: number, threshold = 6): { value: number; snapped: boolean } {
+  if (Math.abs(value) <= threshold) return { value: 0, snapped: true };
+  if (edge > 0 && Math.abs(Math.abs(value) - edge) <= threshold) return { value: Math.sign(value) * edge, snapped: true };
+  return { value: Math.round(value), snapped: false };
+}

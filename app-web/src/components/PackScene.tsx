@@ -4,7 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { MATERIAL_META, normInput, type DesignInput, type DesignOutput, type Face } from '../types';
 import type { RefInfo } from '../importRef';
 import type { ViewPreset } from '../store';
-import { clampDelta, normalizeScreenDir, screenDeltaMm, screenStepCount, snapMm, type Vec2 } from '../dragMath';
+import { clampDelta, normalizeScreenDir, screenDeltaMm, screenStepCount, snapFaceCoord, snapMm, type Vec2 } from '../dragMath';
 
 const SERIES_COLORS = ['#7fa8c9', '#8fc1a9', '#c9a87f', '#b48fc1', '#c97f8a', '#7fc4c9', '#a9c97f', '#c9c47f'];
 interface Props {
@@ -26,7 +26,20 @@ interface Props {
   onFaceDrag?: (dim: 'width' | 'depth' | 'height', valueMm: number) => void;
   onCornerDrag?: (cols: number, rows: number) => void;
   onDeleteSegment?: (id: string) => void;
-  onManualLink?: (from: number, to: number) => void;
+  onManualLink?: (from: number, to: number, waypoints?: { xMm: number; zMm: number }[]) => void;
+  selectedComponent?: string | null; onSelectComponent?: (id: string | null) => void;
+  onComponentMove?: (id: string, face: Face, uMm: number, vMm: number) => void;
+  selectedCutout?: string | null; onSelectCutout?: (id: string | null) => void;
+  onCutoutMove?: (id: string, uMm: number, vMm: number) => void;
+  onCutoutVertex?: (id: string, vertexIndex: number, uMm: number, vMm: number) => void;
+  onLayerOffset?: (layer: number, xMm: number, zMm: number) => void;
+  lidClosed?: boolean;
+  onCellMove?: (index: number, dxMm: number, dzMm: number) => void;
+  ctrlCells?: number[]; onCtrlCell?: (i: number) => void;
+  onBmsMove?: (face: Face, uMm: number, vMm: number) => void;
+  showCells?: boolean; showBracket?: boolean; showCutouts?: boolean; showLeads?: boolean;
+  refOffset?: { x: number; y: number; z: number }; refFlip?: { x: boolean; y: boolean; z: boolean };
+  autoRotate?: boolean; autoRotateSpeed?: number; numberStyle?: 'plain' | 'c'; showGravity?: boolean;
 }
 
 function textSprite(text: string, scale = 1, fg = '#ffd166'): THREE.Sprite {
@@ -45,7 +58,11 @@ export default function PackScene(props: Props) {
     highlightCheck = null, refInfo = null, refVisible = true, refRotate90 = false, refScale = 1,
     interactive = false, viewPreset, showEnclosure = true, enclosureOpacity = 0.16, enclosureEdit = false,
     showLabels = true, showNumbers = true, showBusbar = true, wiringMode = false, measureMode = false,
-    measureCells = [], selectedCells = [], sectionPct = 100, screenshotSeq = 0 } = props;
+    measureCells = [], selectedCells = [], sectionPct = 100, screenshotSeq = 0,
+    selectedComponent = null, selectedCutout = null, lidClosed = true,
+    ctrlCells = [], showCells = true, showBracket = true, showCutouts = true, showLeads = true,
+    refOffset = { x: 0, y: 0, z: 0 }, refFlip = { x: false, y: false, z: false },
+    autoRotate = false, autoRotateSpeed = 1, numberStyle = 'plain', showGravity = false } = props;
   const input = normInput(rawInput);
   // effect 依赖用内容 key 而非对象引用：父组件每次渲染 normInput() 都是新对象，
   // 若依赖引用，拖拽中 setDragLabel 重渲染会重建场景、丢失 drag 状态（拖不动根因）。
@@ -75,7 +92,8 @@ export default function PackScene(props: Props) {
     else camera.position.set(span * 0.95, span * 0.85, span * 1.05);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.copy(cameraRef.current?.target ?? new THREE.Vector3(0, H / 2, 0));
-    controls.enableDamping = true;
+    controls.enableDamping = true; controls.autoRotate = autoRotate; controls.autoRotateSpeed = autoRotateSpeed;
+    if (wiringMode) controls.enableRotate = false; // 接线手绘时不抢旋转
     controls.minPolarAngle = 0;            // 360°：可转到正上方
     controls.maxPolarAngle = Math.PI;      // 360°：可转到底部看底面
     controls.addEventListener('change', () => { cameraRef.current = { pos: camera.position.clone(), target: controls.target.clone() }; });
@@ -96,6 +114,15 @@ export default function PackScene(props: Props) {
     const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(span, span * 1.4, span * 0.6); scene.add(sun);
     const fill = new THREE.DirectionalLight(0xbcd3ff, 0.55); fill.position.set(-span, -span * 0.4, -span); scene.add(fill);
     const grid = new THREE.GridHelper(span * 2.4, 24, 0x3a4356, 0x232a38); grid.position.y = -16; scene.add(grid);
+    if (showGravity && output.cells.length) {
+      const gx = output.cells.reduce((a, c) => a + c.xMm, 0) / output.cells.length;
+      const gz = output.cells.reduce((a, c) => a + c.zMm, 0) / output.cells.length;
+      const gy = output.cells.reduce((a, c) => a + c.yMm, 0) / output.cells.length + 40;
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(14, 18, 14),
+        new THREE.MeshStandardMaterial({ color: 0xffd166, emissive: 0x886600, roughness: 0.4 }));
+      ball.position.set(gx, gy, gz); scene.add(ball);
+      const lab = textSprite('重心', 0.7, '#ffd166'); lab.position.set(gx, gy + 44, gz); scene.add(lab);
+    }
     // 剖切面（sectionPct<100 时从前向后推进）
     const clipPlane = sectionPct < 100
       ? new THREE.Plane(new THREE.Vector3(0, 0, -1), (sectionPct / 100) * (D + 80) - D / 2)
@@ -127,24 +154,26 @@ export default function PackScene(props: Props) {
     const selSet = new Set(selectedCells);
     output.cells.forEach((c, i) => {
       m4.makeTranslation(c.xMm, c.yMm + cellH / 2, c.zMm); inst.setMatrixAt(i, m4);
-      inst.setColorAt(i, col.set(selectedCell === c.index || selSet.has(c.index) ? '#ffd166'
+      inst.setColorAt(i, col.set(ctrlCells.includes(c.index) ? '#ff8c42' : selectedCell === c.index || selSet.has(c.index) ? '#ffd166'
         : measureCells.includes(c.index) ? '#ff8c42' : SERIES_COLORS[c.seriesIndex % SERIES_COLORS.length]));
       m4.makeTranslation(c.xMm, c.yMm + cellH + 1.5, c.zMm); capInst.setMatrixAt(i, m4);
       capInst.setColorAt(i, col.set(c.polarity > 0 ? '#d9534f' : '#4a6fd9'));
     });
     inst.count = output.cells.length; capInst.count = output.cells.length;
+    groups.cells.visible = showCells;
     groups.cells.add(inst, capInst);
     // 编号牌（顶层，限 300 颗防卡）
     if (showNumbers && interactive) {
       const topCells = output.cells.filter((c) => (c.layerIndex ?? 0) === input.layers - 1).slice(0, 300);
       for (const c of topCells) {
-        const sp = textSprite(String(c.label ?? c.index + 1), 0.32, '#e6ebf2');
+        const sp = textSprite(numberStyle === 'c' ? `C${String(c.label ?? c.index + 1).padStart(3, '0')}` : String(c.label ?? c.index + 1), 0.32, '#e6ebf2');
         sp.position.set(c.xMm, c.yMm + cellH + 16, c.zMm);
         groups.labels.add(sp);
       }
     }
     // 支架底板/顶框 + 层间隔板
-    if (input.bracket.enabled) {
+    groups.bracketTop.visible = showBracket; groups.bottom.visible = showBracket;
+    if (input.bracket.enabled && showBracket) {
       const plateMat = clip(new THREE.MeshStandardMaterial({ color: 0x2b2f36, roughness: 0.8 }));
       const bottom = new THREE.Mesh(new THREE.BoxGeometry(W - 6, input.bracket.heightMm, D - 6), plateMat);
       bottom.position.y = -input.bracket.heightMm / 2; groups.bottom.add(bottom);
@@ -186,7 +215,32 @@ export default function PackScene(props: Props) {
           const t = new THREE.Mesh(new THREE.CylinderGeometry(9, 9, 16, 16),
             new THREE.MeshStandardMaterial({ color: seg.kind === 'main-positive' ? 0xd9534f : 0x4a6fd9, roughness: 0.35, metalness: 0.7 }));
           t.position.set(a.xMm, a.yMm + cellH + 12, a.zMm); t.userData.segmentId = seg.id;
-          groups.busbar.add(t); busbarMeshes.push(t); continue;
+          groups.busbar.add(t); busbarMeshes.push(t);
+          const lab = textSprite(seg.kind === 'main-positive' ? '总+' : '总−', 0.7, seg.kind === 'main-positive' ? '#ff9a94' : '#9ab8ff');
+          lab.position.set(a.xMm, a.yMm + cellH + 44, a.zMm); groups.labels.add(lab);
+          continue;
+        }
+        if (seg.waypoints?.length) {
+          const pts = [{ xMm: a.xMm, zMm: a.zMm }, ...seg.waypoints, { xMm: b.xMm, zMm: b.zMm }];
+          const wmat = clip(new THREE.MeshStandardMaterial({
+            color: '#e8b13c', roughness: 0.38, metalness: 0.9,
+            emissive: selectedSegment === seg.id ? 0x883311 : 0x332200,
+          }));
+          for (let i = 0; i < pts.length - 1; i++) {
+            const p0 = pts[i], p1 = pts[i + 1];
+            const segLen = Math.max(8, Math.hypot(p1.xMm - p0.xMm, p1.zMm - p0.zMm));
+            const strip = new THREE.Mesh(new THREE.BoxGeometry(segLen + cellD * 0.4, Math.max(1.2, input.busbar.thicknessMm * 2), input.busbar.widthMm), wmat);
+            strip.position.set((p0.xMm + p1.xMm) / 2, Math.max(a.yMm, b.yMm) + cellH + 6, (p0.zMm + p1.zMm) / 2);
+            strip.rotation.y = -Math.atan2(p1.zMm - p0.zMm, p1.xMm - p0.xMm);
+            strip.userData.segmentId = seg.id;
+            groups.busbar.add(strip); busbarMeshes.push(strip);
+          }
+          for (const wp of seg.waypoints) {
+            const dot = new THREE.Mesh(new THREE.SphereGeometry(6, 12, 10), wmat);
+            dot.position.set(wp.xMm, Math.max(a.yMm, b.yMm) + cellH + 6, wp.zMm);
+            groups.busbar.add(dot);
+          }
+          continue;
         }
         const dx = b.xMm - a.xMm, dz = b.zMm - a.zMm, dy = b.yMm - a.yMm;
         const len = Math.max(10, Math.hypot(dx, dz));
@@ -216,7 +270,7 @@ export default function PackScene(props: Props) {
         const c = cellMap.get(lead.cellIndex); if (!c) return;
         leadPts.push(new THREE.Vector3(c.xMm, c.yMm + cellH + 6, c.zMm), bmsPos.clone());
       });
-      groups.busbar.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(leadPts),
+      if (showLeads) groups.busbar.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(leadPts),
         new THREE.LineBasicMaterial({ color: highlightCheck === 'wir-1' ? 0xff4444 : 0xe8b13c, transparent: true, opacity: 0.5 })));
       for (const [segId, color] of [['main-positive', 0xd9534f], ['main-negative', 0x22262e]] as const) {
         const seg = output.busbarSegments.find((s) => s.id === segId);
@@ -237,7 +291,7 @@ export default function PackScene(props: Props) {
       const pos = facePoint(bms.face, bms.uMm, bms.vMm, input, H);
       const pcb = new THREE.Mesh(new THREE.BoxGeometry(bms.widthMm, bms.thicknessMm, bms.heightMm),
         clip(new THREE.MeshStandardMaterial({ color: 0x1d6b3c, roughness: 0.6 })));
-      orientToFace(pcb, bms.face); pcb.position.copy(pos); groups.bms.add(pcb);
+      orientToFace(pcb, bms.face); pcb.position.copy(pos); pcb.userData.bmsDrag = true; groups.bms.add(pcb); (window as unknown as { __bmsMesh?: THREE.Mesh }).__bmsMesh = pcb;
       if (bms.epoxyPad) {
         const pad = new THREE.Mesh(new THREE.BoxGeometry(bms.widthMm + 8, 2.5, bms.heightMm + 8),
           new THREE.MeshStandardMaterial({ color: 0xd9c9a3, roughness: 0.85 }));
@@ -252,19 +306,50 @@ export default function PackScene(props: Props) {
         groups.bms.add(chip);
       }
     }
+    // 组件（选中高亮+可拖）与开孔（轮廓线+选中顶点）
+    const compMeshes = new Map<string, THREE.Object3D>();
+    const cutLoops = new Map<string, THREE.Object3D>();
+    const pickMeshes: THREE.Mesh[] = [];
+    const bmsPick = (window as unknown as { __bmsMesh?: THREE.Mesh }).__bmsMesh;
+    if (bmsPick) pickMeshes.push(bmsPick);
     for (const comp of input.components) {
       const pos = facePoint(comp.face, comp.uMm, comp.vMm, input, H);
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(comp.widthMm, comp.depthMm, comp.heightMm),
-        clip(new THREE.MeshStandardMaterial({ color: 0x3b4a63, roughness: 0.5, metalness: 0.3 })));
-      orientToFace(mesh, comp.face); mesh.position.copy(pos); mesh.userData.componentId = comp.id;
-      groups.parts.add(mesh);
-      const sp = textSprite(comp.label, 0.55, '#cfe3ff');
-      sp.position.copy(pos).add(new THREE.Vector3(0, comp.heightMm / 2 + 22, 0)); groups.labels.add(sp);
+      const rot90 = Math.round((comp.rotationDeg ?? 0) / 90) % 2 !== 0;
+      const w = rot90 ? comp.heightMm : comp.widthMm, h = rot90 ? comp.widthMm : comp.heightMm;
+      const sel = selectedComponent === comp.id;
+      const mat = clip(new THREE.MeshStandardMaterial({
+        color: sel ? 0x2f6fb3 : comp.kind === 'display' ? 0x14202e : comp.kind === 'nameplate' ? 0xc8ccd2 : 0x3b4a63,
+        roughness: 0.5, metalness: 0.3, emissive: sel ? 0x1c4d7a : 0x000000,
+      }));
+      let mesh: THREE.Mesh;
+      if (comp.kind === 'socket' || comp.kind === 'vent') {
+        mesh = new THREE.Mesh(new THREE.CylinderGeometry(w / 2, w / 2, comp.depthMm, 28), mat);
+        // 圆柱轴向 Y -> 对齐面法线
+        mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), faceNormal(comp.face));
+      } else {
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(w, comp.depthMm, h), mat);
+        orientToFace(mesh, comp.face);
+      }
+      mesh.position.copy(pos); mesh.userData.componentId = comp.id;
+      groups.parts.add(mesh); compMeshes.set(comp.id, mesh); pickMeshes.push(mesh);
+      if (comp.kind === 'display') {
+        const screen = new THREE.Mesh(new THREE.BoxGeometry(w * 0.86, 2, h * 0.78),
+          new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0e4a66, roughness: 0.3 }));
+        orientToFace(screen, comp.face);
+        screen.position.copy(pos).addScaledVector(faceNormal(comp.face), comp.depthMm / 2 + 1);
+        groups.parts.add(screen);
+      }
+      const sp = textSprite(comp.label, 0.55, sel ? '#ffd166' : '#cfe3ff');
+      sp.position.copy(pos).add(new THREE.Vector3(0, h / 2 + 22, 0)); groups.labels.add(sp);
     }
     for (const cut of input.cutouts) {
       const pos = facePoint(cut.face, cut.uMm, cut.vMm, input, H);
+      const sel = selectedCutout === cut.id;
       const pts: THREE.Vector3[] = [];
-      if (cut.shape === 'circle') {
+      if (cut.points?.length) {
+        for (const pt of cut.points) pts.push(new THREE.Vector3(pt.xMm, 0, pt.zMm));
+        pts.push(pts[0].clone());
+      } else if (cut.shape === 'circle') {
         for (let i = 0; i <= 36; i++) pts.push(new THREE.Vector3(Math.cos(i / 36 * Math.PI * 2) * cut.widthMm / 2, 0, Math.sin(i / 36 * Math.PI * 2) * cut.heightMm / 2));
       } else if (cut.shape === 'polygon') {
         for (let i = 0; i <= 6; i++) pts.push(new THREE.Vector3(Math.cos(i * Math.PI / 3) * cut.widthMm / 2, 0, Math.sin(i * Math.PI / 3) * cut.heightMm / 2));
@@ -273,10 +358,21 @@ export default function PackScene(props: Props) {
         pts.push(new THREE.Vector3(-w, 0, -h), new THREE.Vector3(w, 0, -h), new THREE.Vector3(w, 0, h), new THREE.Vector3(-w, 0, h), new THREE.Vector3(-w, 0, -h));
       }
       const loop = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),
-        new THREE.LineBasicMaterial({ color: 0x4a90d9 }));
+        new THREE.LineBasicMaterial({ color: sel ? 0xffd166 : 0x4a90d9 }));
       orientToFace(loop as unknown as THREE.Mesh, cut.face);
-      loop.position.copy(pos).add(faceNormal(cut.face).multiplyScalar(2));
-      groups.parts.add(loop);
+      loop.position.copy(pos).add(faceNormal(cut.face).multiplyScalar(3));
+      loop.userData.cutoutId = cut.id;
+      loop.visible = showCutouts; groups.parts.add(loop); cutLoops.set(cut.id, loop);
+      // 开孔拾取代理（不可见盒，板面拖动入口）
+      const proxy = new THREE.Mesh(new THREE.BoxGeometry(Math.max(30, cut.widthMm), 26, Math.max(30, cut.heightMm)),
+        new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false }));
+      orientToFace(proxy, cut.face);
+      proxy.position.copy(loop.position); proxy.userData.cutoutId = cut.id;
+      groups.parts.add(proxy); pickMeshes.push(proxy);
+      if (sel) {
+        const sp = textSprite(`开孔 ${cut.shape === 'polygon' ? '多边形' : cut.shape} ${Math.round(cut.widthMm)}×${Math.round(cut.heightMm)}`, 0.6, '#ffd166');
+        sp.position.copy(pos).add(new THREE.Vector3(0, cut.heightMm / 2 + 24, 0)); groups.labels.add(sp);
+      }
     }
 
     // 箱体约束盒 + 箱盖 + 泄压孔 + L/T 扩展仓 + LOGO
@@ -304,7 +400,7 @@ export default function PackScene(props: Props) {
     }
     const lid = new THREE.Mesh(new THREE.BoxGeometry(enc.innerWidthMm + 8, 10, enc.innerDepthMm + 8),
       clip(new THREE.MeshStandardMaterial({ color: shellColor, transparent: true, opacity: 0.55, roughness: 0.4, metalness: 0.5 })));
-    lid.position.y = enc.innerHeightMm + 2; lid.name = 'lidMesh'; lid.visible = showEnclosure; groups.lid.add(lid);
+    lid.position.y = enc.innerHeightMm + 2 + (lidClosed ? 0 : 130); lid.name = 'lidMesh'; lid.visible = showEnclosure; groups.lid.add(lid);
     if (input.lidVent?.enabled) {
       const vent = input.lidVent.shape === 'circle'
         ? new THREE.Mesh(new THREE.CylinderGeometry(input.lidVent.sizeMm / 2, input.lidVent.sizeMm / 2, 14, 24),
@@ -362,8 +458,8 @@ export default function PackScene(props: Props) {
       holder.add(refMesh); holder.updateMatrixWorld(true);
       const box = new THREE.Box3().setFromObject(holder);
       const c = box.getCenter(new THREE.Vector3());
-      holder.position.set(-c.x * refScale, -box.min.y * refScale, -c.z * refScale);
-      holder.scale.setScalar(refScale);
+      holder.position.set(-c.x * refScale + refOffset.x, -box.min.y * refScale + refOffset.y, -c.z * refScale + refOffset.z);
+      holder.scale.set(refScale * (refFlip.x ? -1 : 1), refScale * (refFlip.y ? -1 : 1), refScale * (refFlip.z ? -1 : 1));
       if (refRotate90) holder.rotation.y = Math.PI / 2;
       groups.ref.add(holder);
     }
@@ -374,8 +470,10 @@ export default function PackScene(props: Props) {
     const handleMeshes: THREE.Mesh[] = [];
     const proxyMat = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0, depthWrite: false, colorWrite: false });
     type HandleMeta = {
-      kind: 'arrow' | 'corner' | 'face'; axis?: 'x' | 'z' | 'y'; sign?: number;
+      kind: 'arrow' | 'corner' | 'face' | 'comp-axis' | 'cut-vertex' | 'layer' | 'cell-move';
+      axis?: 'x' | 'z' | 'y'; sign?: number;
       sx?: number; sz?: number; dim?: 'width' | 'depth' | 'height';
+      compId?: string; cutoutId?: string; vertexIndex?: number; layer?: number; cellIndex?: number;
       dirWorld: THREE.Vector3; origin: THREE.Vector3; grp: THREE.Object3D;
       mats: THREE.MeshStandardMaterial[]; baseEmissive: number;
     };
@@ -431,19 +529,103 @@ export default function PackScene(props: Props) {
         faceHandle(new THREE.Vector3(0, enc.innerHeightMm / 2, -enc.innerDepthMm / 2), 'depth', -1);
         faceHandle(new THREE.Vector3(0, enc.innerHeightMm, 0), 'height', 1);
       }
+      // 选中组件 XYZ 三向箭头（视频同款：红 X / 绿 Y / 蓝 Z）
+      const selComp = input.components.find((c) => c.id === selectedComponent);
+      if (selComp) {
+        const origin = facePoint(selComp.face, selComp.uMm, selComp.vMm, input, H)
+          .addScaledVector(faceNormal(selComp.face), selComp.depthMm / 2 + 6);
+        const axes: ['x' | 'y' | 'z', THREE.Vector3, number][] = [
+          ['x', new THREE.Vector3(1, 0, 0), 0xe05252],
+          ['y', new THREE.Vector3(0, 1, 0), 0x3ecf6e],
+          ['z', new THREE.Vector3(0, 0, 1), 0x4a90d9],
+        ];
+        for (const [axis, dir, color] of axes) {
+          const grp = new THREE.Group();
+          const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.35, emissive: color, emissiveIntensity: 0.45 });
+          const shaft = new THREE.Mesh(new THREE.CylinderGeometry(3.5, 3.5, 74, 10), mat); shaft.position.y = 37;
+          const head = new THREE.Mesh(new THREE.ConeGeometry(11, 26, 14), mat); head.position.y = 86;
+          grp.add(shaft, head); grp.position.copy(origin);
+          grp.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+          const meta: HandleMeta = { kind: 'comp-axis', axis, compId: selComp.id, dirWorld: dir.clone(), origin: origin.clone(), grp, mats: [mat], baseEmissive: 0.45 };
+          addProxy(new THREE.CylinderGeometry(24, 24, 130, 8), meta, grp, new THREE.Vector3(0, 52, 0));
+          groups.arrows.add(grp);
+        }
+      }
+      // 选中多边形开孔顶点手柄
+      const selCut = input.cutouts.find((c) => c.id === selectedCutout);
+      if (selCut?.points?.length) {
+        const center = facePoint(selCut.face, selCut.uMm, selCut.vMm, input, H);
+        const [uAxis, vAxis] = faceAxes(selCut.face);
+        selCut.points.forEach((pt, vi) => {
+          const pos = center.clone().addScaledVector(uAxis, pt.xMm).addScaledVector(vAxis, pt.zMm)
+            .addScaledVector(faceNormal(selCut.face), 8);
+          const mat = new THREE.MeshStandardMaterial({ color: 0xffd166, roughness: 0.3, emissive: 0xffd166, emissiveIntensity: 0.6 });
+          const dot = new THREE.Mesh(new THREE.SphereGeometry(8, 14, 10), mat);
+          dot.position.copy(pos); groups.arrows.add(dot);
+          addProxy(new THREE.SphereGeometry(26, 10, 8),
+            { kind: 'cut-vertex', cutoutId: selCut.id, vertexIndex: vi, dirWorld: uAxis.clone(), origin: pos.clone(), grp: dot, mats: [mat], baseEmissive: 0.6 },
+            groups.arrows, pos.clone());
+        });
+      }
+      // 选中单颗电芯：红箭头拖动自由移动（吸附半节距，视频红箭头移单颗）
+      const selCellObj = selectedCell !== null ? output.cells.find((c) => c.index === selectedCell) : undefined;
+      if (selCellObj) {
+        const origin = new THREE.Vector3(selCellObj.xMm, selCellObj.yMm + cellH + 26, selCellObj.zMm);
+        const grp = new THREE.Group();
+        const mat = new THREE.MeshStandardMaterial({ color: 0xe05252, roughness: 0.35, emissive: 0xe05252, emissiveIntensity: 0.55 });
+        const shaft = new THREE.Mesh(new THREE.CylinderGeometry(4, 4, 58, 10), mat); shaft.position.y = 29;
+        const head = new THREE.Mesh(new THREE.ConeGeometry(13, 30, 14), mat); head.position.y = 72;
+        grp.add(shaft, head); grp.position.copy(origin);
+        grp.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(1, 0, 0));
+        const meta: HandleMeta = { kind: 'cell-move', cellIndex: selCellObj.index, dirWorld: new THREE.Vector3(1, 0, 0), origin: origin.clone(), grp, mats: [mat], baseEmissive: 0.55 };
+        addProxy(new THREE.CylinderGeometry(30, 30, 130, 8), meta, grp, new THREE.Vector3(0, 44, 0));
+        groups.arrows.add(grp);
+        const lab = textSprite(`#${selCellObj.label ?? selCellObj.index + 1} 拖红箭头移单颗`, 0.6, '#ffb27a');
+        lab.position.copy(origin).add(new THREE.Vector3(0, 42, 0)); groups.labels.add(lab);
+      }
+      // 上层整体横移大箭头（layers>1：拖 X/Z 错开上层）
+      if (input.layers > 1) {
+        const topOff = input.layerOffsets[input.layers - 1] ?? { xMm: 0, zMm: 0 };
+        const origin = new THREE.Vector3(topOff.xMm, topY + 64, topOff.zMm);
+        const axes: ['x' | 'z', THREE.Vector3, number][] = [
+          ['x', new THREE.Vector3(1, 0, 0), 0xe05252],
+          ['z', new THREE.Vector3(0, 0, 1), 0x4a90d9],
+        ];
+        for (const [axis, dir, color] of axes) {
+          const grp = new THREE.Group();
+          const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.35, emissive: color, emissiveIntensity: 0.5 });
+          const shaft = new THREE.Mesh(new THREE.CylinderGeometry(6, 6, 110, 10), mat); shaft.position.y = 55;
+          const head = new THREE.Mesh(new THREE.ConeGeometry(17, 38, 14), mat); head.position.y = 128;
+          grp.add(shaft, head); grp.position.copy(origin);
+          grp.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+          const meta: HandleMeta = { kind: 'layer', axis, layer: input.layers - 1, dirWorld: dir.clone(), origin: origin.clone(), grp, mats: [mat], baseEmissive: 0.5 };
+          addProxy(new THREE.CylinderGeometry(34, 34, 180, 8), meta, grp, new THREE.Vector3(0, 72, 0));
+          groups.arrows.add(grp);
+        }
+        const lab = textSprite(`上层横移 ${Math.round(topOff.xMm)},${Math.round(topOff.zMm)}`, 0.7, '#ffd166');
+        lab.position.copy(origin).add(new THREE.Vector3(0, 40, 0)); groups.labels.add(lab);
+      }
     }
 
     // 交互：拖拽手柄 / 点选 / 接线 / 测量 / 框选
-    const ray = new THREE.Raycaster(); const ptr = new THREE.Vector2(); let downAt = 0;
+    const ray = new THREE.Raycaster(); const ptr = new THREE.Vector2(); let downAt = 0; let downPos = { x: 0, y: 0 };
     const pitchX = cellD + input.cellGapMm;
     const pitchZ = input.arrangement === 'staggered' && input.cell.form === 'cylindrical' ? pitchX * 0.866 : cellDep + input.cellGapMm;
     type Drag =
       | { kind: 'arrow'; axis: 'x' | 'z' | 'y'; sign: number; count: number; meta: HandleMeta; startX: number; startY: number; dir2d: Vec2 }
       | { kind: 'corner'; sx: number; sz: number; cols: number; rows: number; meta: HandleMeta; startX: number; startY: number; dirX2d: Vec2; dirZ2d: Vec2 }
-      | { kind: 'face'; dim: 'width' | 'depth' | 'height'; sign: number; startVal: number; value: number; meta: HandleMeta; startX: number; startY: number; dir2d: Vec2; mmPerPx: number };
+      | { kind: 'face'; dim: 'width' | 'depth' | 'height'; sign: number; startVal: number; value: number; meta: HandleMeta; startX: number; startY: number; dir2d: Vec2; mmPerPx: number }
+      | { kind: 'comp'; id: string; face: Face; startU: number; startV: number; u: number; v: number; moved: boolean; startX: number; startY: number; plane: THREE.Plane; startPt: THREE.Vector3 }
+      | { kind: 'comp-axis'; id: string; axis: 'x' | 'y' | 'z'; face: Face; startU: number; startV: number; u: number; v: number; normalDelta: number; meta: HandleMeta; startX: number; startY: number; dir2d: Vec2; mmPerPx: number }
+      | { kind: 'cutout'; id: string; face: Face; startU: number; startV: number; u: number; v: number; moved: boolean; startX: number; startY: number; plane: THREE.Plane; startPt: THREE.Vector3 }
+      | { kind: 'cut-vertex'; id: string; vertexIndex: number; face: Face; startU: number; startV: number; u: number; v: number; meta: HandleMeta; plane: THREE.Plane; startPt: THREE.Vector3; startX: number; startY: number }
+      | { kind: 'cell-move'; index: number; dx: number; dz: number; meta: HandleMeta; plane: THREE.Plane; startPt: THREE.Vector3; startX: number; startY: number }
+      | { kind: 'bms'; face: Face; startU: number; startV: number; u: number; v: number; moved: boolean; startX: number; startY: number; plane: THREE.Plane; startPt: THREE.Vector3 }
+      | { kind: 'layer'; layer: number; axis: 'x' | 'z'; startOff: { xMm: number; zMm: number }; off: { xMm: number; zMm: number }; meta: HandleMeta; startX: number; startY: number; dir2d: Vec2; mmPerPx: number };
     let drag: Drag | null = null;
     let boxStart: { x: number; y: number } | null = null;
     let wireFrom: number | null = null;
+    let wireWaypoints: { xMm: number; zMm: number }[] = [];
     let hovered: HandleMeta | null = null;
     const setPtr = (e: PointerEvent) => {
       const rect = renderer.domElement.getBoundingClientRect();
@@ -461,6 +643,38 @@ export default function PackScene(props: Props) {
       const rect = renderer.domElement.getBoundingClientRect();
       const dist = camera.position.distanceTo(origin);
       return (2 * dist * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2))) / Math.max(1, rect.height);
+    };
+    const faceSize = (face: Face): [number, number] => face === 'front' || face === 'back'
+      ? [enc.innerWidthMm, enc.innerHeightMm]
+      : face === 'left' || face === 'right' ? [enc.innerDepthMm, enc.innerHeightMm]
+      : [enc.innerWidthMm, enc.innerDepthMm];
+    const planeOfFace = (face: Face, u: number, v: number) => {
+      const n = faceNormal(face);
+      return new THREE.Plane().setFromNormalAndCoplanarPoint(n, facePoint(face, u, v, input, H));
+    };
+    const rayPlane = (e: PointerEvent, plane: THREE.Plane) => {
+      setPtr(e);
+      const pt = new THREE.Vector3();
+      return ray.ray.intersectPlane(plane, pt) ? pt : null;
+    };
+    const snapUV = (face: Face, u: number, v: number, halfW: number, halfH: number) => {
+      const [fw, fh] = faceSize(face);
+      const su = snapFaceCoord(u, Math.max(0, fw / 2 - halfW));
+      const sv = snapFaceCoord(v, Math.max(0, fh / 2 - halfH));
+      // 对齐线（吸附到中线时画贯穿线）
+      clearGhost();
+      const lineMat = new THREE.LineBasicMaterial({ color: 0xffd166, transparent: true, opacity: 0.9 });
+      const [uAxis, vAxis] = faceAxes(face);
+      const center = facePoint(face, 0, 0, input, H).addScaledVector(faceNormal(face), 6);
+      if (su.value === 0 && su.snapped) {
+        groups.ghost.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+          [center.clone().addScaledVector(vAxis, -fh / 2), center.clone().addScaledVector(vAxis, fh / 2)]), lineMat));
+      }
+      if (sv.value === 0 && sv.snapped) {
+        groups.ghost.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(
+          [center.clone().addScaledVector(uAxis, -fw / 2), center.clone().addScaledVector(uAxis, fw / 2)]), lineMat));
+      }
+      return { u: su.value, v: sv.value, snapped: su.snapped || sv.snapped };
     };
     const setHover = (meta: HandleMeta | null) => {
       if (hovered === meta) return;
@@ -483,21 +697,50 @@ export default function PackScene(props: Props) {
     const endDrag = (apply: boolean) => {
       if (!drag) return;
       const d = drag; drag = null; controls.enabled = true; clearGhost();
-      d.meta.grp.position.copy(d.meta.origin); // 箭头跟随位移复位（应用后场景重建）
+      if ('meta' in d) d.meta.grp.position.copy(d.meta.origin); // 箭头跟随位移复位（应用后场景重建）
       renderer.domElement.style.cursor = hovered ? 'grab' : '';
       cb.current.onDragLabel?.(null);
       if (!apply) return;
       if (d.kind === 'arrow' && d.count !== 0) cb.current.onArrayDrag?.(d.axis, d.count);
       else if (d.kind === 'corner') cb.current.onCornerDrag?.(d.cols, d.rows);
       else if (d.kind === 'face' && d.value !== d.startVal) cb.current.onFaceDrag?.(d.dim, d.value);
+      else if (d.kind === 'comp') { cb.current.onSelectComponent?.(d.id); cb.current.onSelectCutout?.(null); if (d.moved) cb.current.onComponentMove?.(d.id, d.face, d.u, d.v); }
+      else if (d.kind === 'comp-axis') {
+        // 法线向拖过阈值 = 换到该方向的面（吸附表面）；否则面内挪位
+        const comp = input.components.find((c) => c.id === d.id);
+        const axisVec = d.axis === 'x' ? new THREE.Vector3(1, 0, 0) : d.axis === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+        if (comp && Math.abs(d.normalDelta) > 55 && Math.abs(axisVec.dot(faceNormal(d.face))) > 0.9) {
+          const dir = axisVec.multiplyScalar(Math.sign(d.normalDelta));
+          const faces: Face[] = ['front', 'back', 'left', 'right', 'top', 'bottom'];
+          const target = faces.reduce((best, f) => (faceNormal(f).dot(dir) > faceNormal(best).dot(dir) ? f : best), d.face);
+          if (target !== d.face) cb.current.onComponentMove?.(d.id, target, 0, 0);
+          else if (d.u !== d.startU || d.v !== d.startV) cb.current.onComponentMove?.(d.id, d.face, d.u, d.v);
+        } else if (d.u !== d.startU || d.v !== d.startV) cb.current.onComponentMove?.(d.id, d.face, d.u, d.v);
+      }
+      else if (d.kind === 'cutout') { cb.current.onSelectCutout?.(d.id); cb.current.onSelectComponent?.(null); if (d.moved) cb.current.onCutoutMove?.(d.id, d.u, d.v); }
+      else if (d.kind === 'cut-vertex' && (d.u !== d.startU || d.v !== d.startV)) cb.current.onCutoutVertex?.(d.id, d.vertexIndex, d.u, d.v);
+      else if (d.kind === 'cell-move' && (d.dx !== 0 || d.dz !== 0)) cb.current.onCellMove?.(d.index, d.dx, d.dz);
+      else if (d.kind === 'bms' && d.moved) {
+        // 靠近吸附表面：松手按当前位置归一化距离选最近面
+        const pos = facePoint(d.face, d.u, d.v, input, H);
+        const nx = Math.abs(pos.x) / (enc.innerWidthMm / 2), nz = Math.abs(pos.z) / (enc.innerDepthMm / 2);
+        const ny = Math.abs(pos.y - enc.innerHeightMm / 2) / (enc.innerHeightMm / 2);
+        let face: Face = d.face;
+        if (nx >= nz && nx >= ny && nx > 0.72) face = pos.x > 0 ? 'right' : 'left';
+        else if (nz >= nx && nz >= ny && nz > 0.72) face = pos.z > 0 ? 'front' : 'back';
+        else if (ny > 0.72) face = pos.y > enc.innerHeightMm / 2 ? 'top' : 'bottom';
+        cb.current.onBmsMove?.(face, face === d.face ? d.u : 0, face === d.face ? d.v : 0);
+      }
+      else if (d.kind === 'layer' && (d.off.xMm !== d.startOff.xMm || d.off.zMm !== d.startOff.zMm)) cb.current.onLayerOffset?.(d.layer, d.off.xMm, d.off.zMm);
     };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { endDrag(false); wireFrom = null; } };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { endDrag(false); wireFrom = null; wireWaypoints = []; clearGhost(); cb.current.onDragLabel?.(null); } };
     addEventListener('keydown', onKey);
     // pointerdown 在 host 上 capture 拦截：OrbitControls 在 canvas 上先注册，
     // 同元素监听按注册顺序执行、capture 无效；祖先 capture 才能在它之前截获手柄拖拽。
     const onDown = (e: PointerEvent) => {
-      downAt = Date.now();
+      downAt = Date.now(); downPos = { x: e.clientX, y: e.clientY };
       if (!interactive || e.button !== 0) return;
+      if (e.ctrlKey || e.metaKey) return; // Ctrl 多选点选不进拖拽手柄
       if (e.shiftKey && !wiringMode && !measureMode) {
         boxStart = { x: e.clientX, y: e.clientY };
         controls.enabled = false;
@@ -505,8 +748,46 @@ export default function PackScene(props: Props) {
         return;
       }
       setPtr(e);
-      const hit = ray.intersectObjects(handleMeshes)[0];
-      if (!hit) return;
+      const handleHit = ray.intersectObjects(handleMeshes)[0];
+      const pickHit = (!wiringMode && !measureMode) ? ray.intersectObjects(pickMeshes)[0] : undefined;
+      // 组件/开孔/BMS 本体与手柄代理重叠时按射线距离取近者，避免箱体拖面手柄抢组件拖动
+      const handleKind = handleHit?.object.userData.handle?.kind as string | undefined;
+      const hit = pickHit && (!handleHit || handleKind === 'face' || handleKind === 'corner'
+        || pickHit.distance < handleHit.distance - 60) ? undefined : handleHit;
+      if (!hit) {
+        // 组件/开孔本体拖动（接线/测量模式下不抢）
+        if (!wiringMode && !measureMode) {
+          const pick = ray.intersectObjects(pickMeshes)[0];
+          if (pick) {
+            e.stopPropagation(); e.preventDefault(); controls.enabled = false;
+            renderer.domElement.style.cursor = 'grabbing';
+            if (pick.object.userData.componentId) {
+              const comp = input.components.find((c) => c.id === pick.object.userData.componentId)!;
+              // 不在 pointerdown 选中：选中态进 effect 依赖会重建场景杀死本次拖拽，松手再选
+              const plane = planeOfFace(comp.face, comp.uMm, comp.vMm);
+              drag = { kind: 'comp', id: comp.id, face: comp.face, startU: comp.uMm, startV: comp.vMm,
+                u: comp.uMm, v: comp.vMm, moved: false, startX: e.clientX, startY: e.clientY,
+                plane, startPt: rayPlane(e, plane) ?? new THREE.Vector3() };
+              cb.current.onDragLabel?.(`${comp.label}：拖动挪位（吸附中线/贴边），XYZ 箭头微调`);
+            } else if (pick.object.userData.bmsDrag) {
+              const bms = input.bms ?? { face: 'back' as Face, uMm: 0, vMm: 0 };
+              const plane = planeOfFace(bms.face, bms.uMm, bms.vMm);
+              drag = { kind: 'bms', face: bms.face, startU: bms.uMm, startV: bms.vMm, u: bms.uMm, v: bms.vMm,
+                moved: false, startX: e.clientX, startY: e.clientY, plane, startPt: rayPlane(e, plane) ?? new THREE.Vector3() };
+              cb.current.onDragLabel?.('保护板：拖动移动，靠近箱壁松手吸附最近面（环氧垫跟随）');
+            } else if (pick.object.userData.cutoutId) {
+              const cut = input.cutouts.find((c) => c.id === pick.object.userData.cutoutId)!;
+              // 同上：松手再选中
+              const plane = planeOfFace(cut.face, cut.uMm, cut.vMm);
+              drag = { kind: 'cutout', id: cut.id, face: cut.face, startU: cut.uMm, startV: cut.vMm,
+                u: cut.uMm, v: cut.vMm, moved: false, startX: e.clientX, startY: e.clientY,
+                plane, startPt: rayPlane(e, plane) ?? new THREE.Vector3() };
+              cb.current.onDragLabel?.('开孔：板面内拖动改 u/v（吸附中线/贴边）');
+            }
+          }
+        }
+        return;
+      }
       const meta = hit.object.userData.handle as HandleMeta;
       e.stopPropagation(); e.preventDefault();
       controls.enabled = false;
@@ -520,12 +801,40 @@ export default function PackScene(props: Props) {
           cols: output.metrics.cols ?? input.parallel, rows: output.metrics.rows ?? input.series,
           dirX2d: screenDir(meta.origin, new THREE.Vector3(meta.sx!, 0, 0)),
           dirZ2d: screenDir(meta.origin, new THREE.Vector3(0, 0, meta.sz!)), ...base };
+      } else if (meta.kind === 'comp-axis') {
+        const comp = input.components.find((c) => c.id === meta.compId)!;
+        drag = { kind: 'comp-axis', id: comp.id, axis: meta.axis!, face: comp.face,
+          startU: comp.uMm, startV: comp.vMm, u: comp.uMm, v: comp.vMm, normalDelta: 0,
+          dir2d: screenDir(meta.origin, meta.dirWorld), mmPerPx: mmPerPxAt(meta.origin), ...base };
+      } else if (meta.kind === 'cut-vertex') {
+        const cut = input.cutouts.find((c) => c.id === meta.cutoutId)!;
+        const pt = cut.points![meta.vertexIndex!];
+        const plane = planeOfFace(cut.face, cut.uMm, cut.vMm);
+        drag = { kind: 'cut-vertex', id: cut.id, vertexIndex: meta.vertexIndex!, face: cut.face,
+          startU: pt.xMm, startV: pt.zMm, u: pt.xMm, v: pt.zMm, meta,
+          plane, startPt: rayPlane(e, plane) ?? new THREE.Vector3(), startX: e.clientX, startY: e.clientY };
+      } else if (meta.kind === 'cell-move') {
+        const c = output.cells.find((x) => x.index === meta.cellIndex)!;
+        const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -(c.yMm + cellH));
+        drag = { kind: 'cell-move', index: meta.cellIndex!, dx: 0, dz: 0, meta, plane,
+          startPt: rayPlane(e, plane) ?? new THREE.Vector3(), startX: e.clientX, startY: e.clientY };
+      } else if (meta.kind === 'layer') {
+        const off = input.layerOffsets[meta.layer!] ?? { xMm: 0, zMm: 0 };
+        drag = { kind: 'layer', layer: meta.layer!, axis: meta.axis as 'x' | 'z',
+          startOff: { ...off }, off: { ...off },
+          dir2d: screenDir(meta.origin, meta.dirWorld), mmPerPx: mmPerPxAt(meta.origin), ...base };
       } else {
         const startVal = meta.dim === 'width' ? enc.innerWidthMm : meta.dim === 'depth' ? enc.innerDepthMm : enc.innerHeightMm;
         drag = { kind: 'face', dim: meta.dim!, sign: meta.sign!, startVal, value: startVal,
           dir2d: screenDir(meta.origin, meta.dirWorld), mmPerPx: mmPerPxAt(meta.origin), ...base };
       }
-      cb.current.onDragLabel?.(meta.kind === 'arrow' ? '拖动增减数量（向外增、向内减）…' : meta.kind === 'corner' ? '拖动改行列…' : '拖动改箱体内尺寸（5mm 吸附）…');
+      cb.current.onDragLabel?.(meta.kind === 'arrow' ? '拖动增减数量（向外增、向内减）…'
+        : meta.kind === 'corner' ? '拖动改行列…'
+        : meta.kind === 'comp-axis' ? `拖 ${meta.axis!.toUpperCase()} 轴挪组件（法线向大拖换面）…`
+        : meta.kind === 'cut-vertex' ? '拖顶点改开孔轮廓…'
+        : meta.kind === 'cell-move' ? '拖红箭头移动单颗（吸附半节距，走线跟随）…'
+        : meta.kind === 'layer' ? '拖上层整体横移错开…'
+        : '拖动改箱体内尺寸（5mm 吸附）…');
     };
     const onMove = (e: PointerEvent) => {
       if (boxStart && boxRef.current && hostRef.current) {
@@ -538,6 +847,26 @@ export default function PackScene(props: Props) {
         return;
       }
       if (!drag) {
+        // 手绘连接线预览：A 端子 -> 拐点 -> 鼠标（顶面平面）
+        if (wiringMode && wireFrom !== null && e.target === renderer.domElement) {
+          const a = cellMap.get(wireFrom);
+          const pt = rayPlane(e, new THREE.Plane(new THREE.Vector3(0, 1, 0), -(topY + 8)));
+          if (a && pt) {
+            clearGhost();
+            const pts = [new THREE.Vector3(a.xMm, a.yMm + cellH + 6, a.zMm),
+              ...wireWaypoints.map((w) => new THREE.Vector3(w.xMm, topY + 6, w.zMm)),
+              new THREE.Vector3(pt.x, topY + 6, pt.z)];
+            groups.ghost.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts),
+              new THREE.LineBasicMaterial({ color: 0xe8b13c })));
+            for (const wp of wireWaypoints) {
+              const dot = new THREE.Mesh(new THREE.SphereGeometry(6, 12, 10),
+                new THREE.MeshStandardMaterial({ color: 0xe8b13c, emissive: 0xe8b13c, emissiveIntensity: 0.5 }));
+              dot.position.set(wp.xMm, topY + 6, wp.zMm); groups.ghost.add(dot);
+            }
+            const len = pts.reduce((acc, q, i) => (i ? acc + q.distanceTo(pts[i - 1]) : acc), 0);
+            cb.current.onDragLabel?.(`手绘连接：已落 ${wireWaypoints.length} 拐点 · 约 ${Math.round(len)}mm · 点空白落拐点，点电芯 B 完成，Esc 取消`);
+          }
+        }
         // hover 高亮 + grab 光标（仅画布内、无拖拽时）
         if (interactive && e.target === renderer.domElement) {
           setPtr(e);
@@ -590,11 +919,94 @@ export default function PackScene(props: Props) {
           positions.push([(cI - (drag.cols - 1) / 2) * pitchX, cellH / 2, (rI - (drag.rows - 1) / 2) * pitchZ]);
         drawGhostCells(positions.slice(0, 800));
         cb.current.onDragLabel?.(`${drag.cols} 列 × ${drag.rows} 行 = ${drag.cols * drag.rows} 颗（松手按节距重排）`);
-      } else {
+      } else if (drag.kind === 'face') {
         const deltaMm = screenDeltaMm(dxPx, dyPx, drag.dir2d, drag.mmPerPx) * (drag.dim === 'height' ? 1 : 2);
         drag.value = snapMm(drag.startVal + deltaMm);
         drag.meta.grp.position.copy(drag.meta.origin).addScaledVector(drag.meta.dirWorld, (drag.value - drag.startVal) / (drag.dim === 'height' ? 1 : 2));
         cb.current.onDragLabel?.(`${drag.dim === 'width' ? '内宽' : drag.dim === 'depth' ? '内深' : '内高'} → ${drag.value}mm（松手应用，撤销可回退）`);
+      } else if (drag.kind === 'comp' || drag.kind === 'cutout') {
+        const pt = rayPlane(e, drag.plane); if (!pt) return;
+        const [uAxis, vAxis] = faceAxes(drag.face);
+        const delta = pt.clone().sub(drag.startPt);
+        const dragId = drag.id;
+        const comp = drag.kind === 'comp' ? input.components.find((c) => c.id === dragId) : undefined;
+        const cut = drag.kind === 'cutout' ? input.cutouts.find((c) => c.id === dragId) : undefined;
+        const rot = comp ? Math.round((comp.rotationDeg ?? 0) / 90) % 2 !== 0 : false;
+        const halfW = comp ? (rot ? comp.heightMm : comp.widthMm) / 2 : (cut!.widthMm) / 2;
+        const halfH = comp ? (rot ? comp.widthMm : comp.heightMm) / 2 : (cut!.heightMm) / 2;
+        const snapped = snapUV(drag.face, drag.startU + delta.dot(uAxis), drag.startV + delta.dot(vAxis), halfW, halfH);
+        drag.u = snapped.u; drag.v = snapped.v;
+        drag.moved = Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) > 4;
+        const obj = drag.kind === 'comp' ? compMeshes.get(dragId) : cutLoops.get(dragId);
+        if (obj) {
+          const pos = facePoint(drag.face, drag.u, drag.v, input, H);
+          obj.position.copy(drag.kind === 'cutout' ? pos.addScaledVector(faceNormal(drag.face), 3) : pos);
+        }
+        // 关联开孔跟随预览
+        if (comp?.cutoutId) {
+          const loop = cutLoops.get(comp.cutoutId);
+          if (loop) loop.position.copy(facePoint(drag.face, drag.u, drag.v, input, H).addScaledVector(faceNormal(drag.face), 3));
+        }
+        cb.current.onDragLabel?.(`${drag.kind === 'comp' ? comp!.label : '开孔'} u ${Math.round(drag.u)} / v ${Math.round(drag.v)}mm${snapped.snapped ? ' · 已吸附' : ''}（松手应用）`);
+      } else if (drag.kind === 'comp-axis') {
+        const compAxisId = drag.id; const comp = input.components.find((c) => c.id === compAxisId)!;
+        const deltaMm = screenDeltaMm(dxPx, dyPx, drag.dir2d, drag.mmPerPx);
+        const axisVec = drag.axis === 'x' ? new THREE.Vector3(1, 0, 0) : drag.axis === 'y' ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
+        const [uAxis, vAxis] = faceAxes(drag.face);
+        drag.normalDelta = deltaMm * axisVec.dot(faceNormal(drag.face));
+        const rot = Math.round((comp.rotationDeg ?? 0) / 90) % 2 !== 0;
+        const snapped = snapUV(drag.face,
+          drag.startU + deltaMm * axisVec.dot(uAxis),
+          drag.startV + deltaMm * axisVec.dot(vAxis),
+          (rot ? comp.heightMm : comp.widthMm) / 2, (rot ? comp.widthMm : comp.heightMm) / 2);
+        drag.u = snapped.u; drag.v = snapped.v;
+        const obj = compMeshes.get(compAxisId);
+        if (obj) obj.position.copy(facePoint(drag.face, drag.u, drag.v, input, H));
+        drag.meta.grp.position.copy(drag.meta.origin).addScaledVector(drag.meta.dirWorld, deltaMm);
+        cb.current.onDragLabel?.(`${comp.label} ${drag.axis.toUpperCase()} 轴 → u ${Math.round(drag.u)} / v ${Math.round(drag.v)}mm${Math.abs(drag.normalDelta) > 55 ? ' · 松手换面' : ''}`);
+      } else if (drag.kind === 'cut-vertex') {
+        const pt = rayPlane(e, drag.plane); if (!pt) return;
+        const [uAxis, vAxis] = faceAxes(drag.face);
+        const delta = pt.clone().sub(drag.startPt);
+        drag.u = Math.round(drag.startU + delta.dot(uAxis));
+        drag.v = Math.round(drag.startV + delta.dot(vAxis));
+        drag.meta.grp.position.copy(drag.meta.origin).addScaledVector(uAxis, drag.u - drag.startU).addScaledVector(vAxis, drag.v - drag.startV);
+        cb.current.onDragLabel?.(`顶点 ${drag.vertexIndex + 1} → (${drag.u}, ${drag.v})mm（松手应用）`);
+      } else if (drag.kind === 'cell-move') {
+        const pt = rayPlane(e, drag.plane); if (!pt) return;
+        const delta = pt.clone().sub(drag.startPt);
+        const snapX = pitchX / 2, snapZ = pitchZ / 2;
+        drag.dx = Math.round(delta.x / snapX) * snapX;
+        drag.dz = Math.round(delta.z / snapZ) * snapZ;
+        const moveIdx = drag.index; const c = output.cells.find((x) => x.index === moveIdx)!;
+        drawGhostCells([[c.xMm + drag.dx, c.yMm + cellH / 2, c.zMm + drag.dz]]);
+        drag.meta.grp.position.copy(drag.meta.origin).add(new THREE.Vector3(drag.dx, 0, drag.dz));
+        cb.current.onDragLabel?.(`单颗 #${c.label ?? c.index + 1} 偏移 Δx ${Math.round(drag.dx)} / Δz ${Math.round(drag.dz)}mm（吸附半节距；编号顺序不变，走线长度联动，松手应用）`);
+      } else if (drag.kind === 'bms') {
+        const pt = rayPlane(e, drag.plane); if (!pt) return;
+        const [uAxis, vAxis] = faceAxes(drag.face);
+        const delta = pt.clone().sub(drag.startPt);
+        const bms = input.bms;
+        const snapped = snapUV(drag.face, drag.startU + delta.dot(uAxis), drag.startV + delta.dot(vAxis),
+          (bms?.widthMm ?? 150) / 2, (bms?.heightMm ?? 92) / 2);
+        drag.u = snapped.u; drag.v = snapped.v;
+        drag.moved = Math.abs(e.clientX - drag.startX) + Math.abs(e.clientY - drag.startY) > 4;
+        if (bmsPick) bmsPick.position.copy(facePoint(drag.face, drag.u, drag.v, input, H));
+        cb.current.onDragLabel?.(`保护板 u ${Math.round(drag.u)} / v ${Math.round(drag.v)}mm${snapped.snapped ? ' · 已吸附' : ''}（松手吸附最近面）`);
+      } else if (drag.kind === 'layer') {
+        const deltaMm = Math.round(screenDeltaMm(dxPx, dyPx, drag.dir2d, drag.mmPerPx));
+        drag.off = drag.axis === 'x'
+          ? { xMm: drag.startOff.xMm + deltaMm, zMm: drag.startOff.zMm }
+          : { xMm: drag.startOff.xMm, zMm: drag.startOff.zMm + deltaMm };
+        drag.meta.grp.position.copy(drag.meta.origin).addScaledVector(drag.meta.dirWorld, deltaMm);
+        // 上层幽灵轮廓
+        clearGhost();
+        const ghostBox = new THREE.LineSegments(
+          new THREE.EdgesGeometry(new THREE.BoxGeometry(W, cellH, D)),
+          new THREE.LineBasicMaterial({ color: 0xffd166 }));
+        ghostBox.position.set(drag.off.xMm, (input.layers - 1) * (cellH + 14) + cellH / 2, drag.off.zMm);
+        groups.ghost.add(ghostBox);
+        cb.current.onDragLabel?.(`上层横移 x ${Math.round(drag.off.xMm)} / z ${Math.round(drag.off.zMm)}mm（余量/干涉同步校核，松手应用）`);
       }
     };
     const onUp = (e: PointerEvent) => {
@@ -615,7 +1027,7 @@ export default function PackScene(props: Props) {
         return;
       }
       if (drag) { endDrag(true); return; }
-      if (Date.now() - downAt > 300 || !interactive || e.target !== renderer.domElement) return;
+      if (Date.now() - downAt > 900 || Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 7 || !interactive || e.target !== renderer.domElement) return;
       setPtr(e);
       const segHit = ray.intersectObjects(busbarMeshes)[0];
       const cellHit = ray.intersectObject(inst)[0];
@@ -625,18 +1037,33 @@ export default function PackScene(props: Props) {
         return;
       }
       if (wiringMode) {
-        if (segHit && cellIndex === undefined) { cb.current.onDeleteSegment?.(segHit.object.userData.segmentId as string); return; }
         if (cellIndex !== undefined) {
-          if (wireFrom === null) { wireFrom = cellIndex; cb.current.onDragLabel?.(`已选端子 A（#${cellMap.get(cellIndex)?.label ?? cellIndex + 1}），再点端子 B 建立连接`); }
-          else { cb.current.onManualLink?.(wireFrom, cellIndex); wireFrom = null; cb.current.onDragLabel?.(null); }
+          if (wireFrom === null) {
+            wireFrom = cellIndex; wireWaypoints = [];
+            cb.current.onDragLabel?.(`手绘连接：端子 A #${cellMap.get(cellIndex)?.label ?? cellIndex + 1} · 移动预览，点空白落拐点，点电芯 B 完成`);
+          } else if (cellIndex !== wireFrom) {
+            cb.current.onManualLink?.(wireFrom, cellIndex, wireWaypoints);
+            wireFrom = null; wireWaypoints = []; clearGhost(); cb.current.onDragLabel?.(null);
+          }
+          return;
+        }
+        if (wireFrom !== null) {
+          // 点空白落拐点（顶面平面投影）
+          const pt = rayPlane(e, new THREE.Plane(new THREE.Vector3(0, 1, 0), -(topY + 8)));
+          if (pt) {
+            wireWaypoints = [...wireWaypoints, { xMm: Math.round(pt.x), zMm: Math.round(pt.z) }];
+            cb.current.onDragLabel?.(`已落拐点 ${wireWaypoints.length}（${Math.round(pt.x)}, ${Math.round(pt.z)}）· 继续落点或点电芯 B 完成，Esc 取消`);
+          }
           return;
         }
         if (segHit) cb.current.onDeleteSegment?.(segHit.object.userData.segmentId as string);
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && cellIndex !== undefined) { cb.current.onCtrlCell?.(cellIndex); return; }
       if (e.shiftKey && cellIndex !== undefined) { cb.current.onToggleCellSelect?.(cellIndex); return; }
       if (segHit) { cb.current.onSelectSegment(segHit.object.userData.segmentId as string); return; }
-      if (cellIndex !== undefined) cb.current.onSelectCell?.(cellIndex);
+      if (cellIndex !== undefined) { cb.current.onSelectCell?.(cellIndex); return; }
+      cb.current.onSelectComponent?.(null); cb.current.onSelectCutout?.(null);
     };
     // e2e 钩子：返回各手柄当前屏幕坐标与方向，供自动化拖拽定位
     (window as unknown as { __openpackHandles?: () => unknown }).__openpackHandles = () => {
@@ -647,11 +1074,50 @@ export default function PackScene(props: Props) {
         if (seen.has(meta)) continue; seen.add(meta);
         const tip = meta.origin.clone().addScaledVector(meta.dirWorld, meta.kind === 'arrow' ? 78 : 0).project(camera);
         out.push({ kind: meta.kind, axis: meta.axis, sign: meta.sign, dim: meta.dim,
+          compId: meta.compId, cutoutId: meta.cutoutId, vertexIndex: meta.vertexIndex, layer: meta.layer, cellIndex: meta.cellIndex,
           x: rect.left + (tip.x + 1) / 2 * rect.width, y: rect.top + (1 - tip.y) / 2 * rect.height,
           dir: screenDir(meta.origin, meta.dirWorld) });
       }
+      for (const [id, obj] of compMeshes) {
+        const v = obj.position.clone().project(camera);
+        out.push({ kind: 'component', compId: id,
+          x: rect.left + (v.x + 1) / 2 * rect.width, y: rect.top + (1 - v.y) / 2 * rect.height,
+          dir: screenDir(obj.position, faceNormal(input.components.find((c) => c.id === id)?.face ?? 'front')) });
+      }
+      for (const [id, obj] of cutLoops) {
+        const v = obj.position.clone().project(camera);
+        out.push({ kind: 'cutout', cutoutId: id,
+          x: rect.left + (v.x + 1) / 2 * rect.width, y: rect.top + (1 - v.y) / 2 * rect.height,
+          dir: { x: 1, y: 0 } });
+      }
+      if (bmsPick) {
+        const v = bmsPick.position.clone().project(camera);
+        out.push({ kind: 'bms', x: rect.left + (v.x + 1) / 2 * rect.width, y: rect.top + (1 - v.y) / 2 * rect.height, dir: { x: 1, y: 0 } });
+      }
+      for (const c of output.cells.slice(0, 400)) {
+        const v = new THREE.Vector3(c.xMm, c.yMm + cellH, c.zMm).project(camera);
+        out.push({ kind: 'cell', cellIndex: c.index,
+          x: rect.left + (v.x + 1) / 2 * rect.width, y: rect.top + (1 - v.y) / 2 * rect.height,
+          dir: { x: 1, y: 0 } });
+      }
       return out;
     };
+    const onDbl = (e: MouseEvent) => {
+      if (!wiringMode || wireFrom === null) return;
+      const pt = rayPlane(e as unknown as PointerEvent, new THREE.Plane(new THREE.Vector3(0, 1, 0), -(topY + 8)));
+      if (!pt) return;
+      let best: number | null = null, bestD = 1e9;
+      for (const c of output.cells) {
+        if (c.index === wireFrom) continue;
+        const d = Math.hypot(c.xMm - pt.x, c.zMm - pt.z);
+        if (d < bestD) { bestD = d; best = c.index; }
+      }
+      if (best !== null) {
+        cb.current.onManualLink?.(wireFrom, best, wireWaypoints);
+        wireFrom = null; wireWaypoints = []; clearGhost(); cb.current.onDragLabel?.(null);
+      }
+    };
+    host.addEventListener('dblclick', onDbl);
     host.addEventListener('pointerdown', onDown, true);
     addEventListener('pointermove', onMove);
     addEventListener('pointerup', onUp);
@@ -702,6 +1168,7 @@ export default function PackScene(props: Props) {
     return () => {
       cancelAnimationFrame(raf); ro.disconnect(); controls.dispose();
       host.removeEventListener('pointerdown', onDown, true);
+      host.removeEventListener('dblclick', onDbl);
       removeEventListener('pointermove', onMove);
       removeEventListener('pointerup', onUp);
       removeEventListener('pointercancel', onUp);
@@ -717,7 +1184,9 @@ export default function PackScene(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [inputKey, output, selectedSegment, selectedCell, highlightCheck, refInfo, refVisible, refRotate90, refScale,
     interactive, viewPreset, showEnclosure, enclosureOpacity, enclosureEdit, showLabels, showNumbers, showBusbar,
-    wiringMode, measureMode, measureCells, selectedCells, sectionPct, screenshotSeq]);
+    wiringMode, measureMode, measureCells, selectedCells, sectionPct, screenshotSeq, selectedComponent, selectedCutout, lidClosed,
+    ctrlCells, showCells, showBracket, showCutouts, showLeads, JSON.stringify(refOffset), JSON.stringify(refFlip),
+    autoRotate, autoRotateSpeed, numberStyle, showGravity]);
 
   useEffect(() => {
     const g = groupsRef.current; if (!g.lid) return;
@@ -751,6 +1220,14 @@ export default function PackScene(props: Props) {
   );
 }
 
+function faceAxes(face: Face): [THREE.Vector3, THREE.Vector3] {
+  // u/v 轴与 facePoint 坐标约定一致
+  switch (face) {
+    case 'front': case 'back': return [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)];
+    case 'left': case 'right': return [new THREE.Vector3(0, 0, 1), new THREE.Vector3(0, 1, 0)];
+    default: return [new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 0, 1)];
+  }
+}
 function faceNormal(face: Face): THREE.Vector3 {
   return { front: new THREE.Vector3(0, 0, 1), back: new THREE.Vector3(0, 0, -1),
     left: new THREE.Vector3(-1, 0, 0), right: new THREE.Vector3(1, 0, 0),

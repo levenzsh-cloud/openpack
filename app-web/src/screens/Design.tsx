@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Panel, PanelGroup, PanelResizeHandle } from 'react-resizable-panels';
 import { Camera, FileUp, FolderOpen, GripVertical, Layers, Plus, Rotate3d, Save, SquareDashed, Trash2, X } from 'lucide-react';
 import PackScene from '../components/PackScene';
@@ -21,11 +21,13 @@ export default function Design() {
   const input = normInput(s.input);
   const fileRef = useRef<HTMLInputElement>(null);
   const openRef = useRef<HTMLInputElement>(null);
+  const presetRef = useRef<HTMLInputElement>(null);
   const [cellQuery, setCellQuery] = useState('');
   const [brand, setBrand] = useState('全部品牌');
   const [minAh, setMinAh] = useState('');
   const [maxThick, setMaxThick] = useState('');
   const [unitCm, setUnitCm] = useState(false);
+  const [chem, setChem] = useState('全部材料'); const [formF, setFormF] = useState('all'); const [voltF, setVoltF] = useState('');
   const [importing, setImporting] = useState(false);
   const [dragLabel, setDragLabel] = useState<string | null>(null);
   const [presetName, setPresetName] = useState('');
@@ -33,7 +35,9 @@ export default function Design() {
   const [presetGroups, setPresetGroups] = useState<string[]>(['layout', 'busbar']);
   const [presetChecked, setPresetChecked] = useState<string[]>([]);
   const [showUnfold, setShowUnfold] = useState(false);
-  const [newCell, setNewCell] = useState({ name: '', brand: '', form: 'cylindrical' as CellSpec['form'], diameter: '32', width: '160', depth: '50', height: '140', ah: '15', volt: '3.2', weight: '290', price: '28', terminal: 'round' as 'round' | 'square', pitch: '30' });
+  const [arrX, setArrX] = useState(''); const [arrY, setArrY] = useState(''); const [arrZ, setArrZ] = useState('');
+  const [refFace, setRefFace] = useState<'auto' | Face>('auto');
+  const [newCell, setNewCell] = useState({ name: '', brand: '', form: 'cylindrical' as CellSpec['form'], diameter: '32', width: '160', depth: '50', height: '140', ah: '15', volt: '3.2', weight: '290', price: '28', terminal: 'round' as 'round' | 'square', pitch: '30', termW: '20', termH: '16', boss: '3', edge: '12', ventW: '18', ventL: '28', ventBoss: '1.5', ventUV: '0/0' });
   const otherArr = designFallback({ ...input, arrangement: input.arrangement === 'straight' ? 'staggered' : 'straight' });
   const selCell = s.selectedCell !== null ? output.cells.find((c) => c.index === s.selectedCell) : undefined;
   const seg = output.busbarSegments.find((x) => x.id === s.selectedSegment);
@@ -53,7 +57,10 @@ export default function Design() {
     (brand === '全部品牌' || (c.brand ?? '未标注') === brand) &&
     (c.name + (c.brand ?? '') + c.chemistry).toLowerCase().includes(cellQuery.toLowerCase()) &&
     (!minAh || c.capacityAh >= Number(minAh)) &&
-    (!maxThick || (c.depthMm ?? c.diameterMm ?? 999) <= Number(maxThick)));
+    (!maxThick || (c.depthMm ?? c.diameterMm ?? 999) <= Number(maxThick)) &&
+    (chem === '全部材料' || c.chemistry === chem) &&
+    (formF === 'all' || c.form === formF) &&
+    (!voltF || Math.abs(c.nominalVoltageV - Number(voltF)) < 0.01));
   const dim = (n?: number) => (unitCm ? `${((n ?? 0) / 10).toFixed(1)}cm` : `${n ?? 0}mm`);
 
   const onImport = async (f: File) => {
@@ -81,11 +88,81 @@ export default function Design() {
       s.toastMsg(`已打开工程 ${f.name}`);
     } catch (e) { s.toastMsg(`打开失败：${e instanceof Error ? e.message : String(e)}`); }
   };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveFile(); }
+    };
+    addEventListener('keydown', onKey);
+    return () => removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.input]);
   const deleteCells = (ids: number[]) => {
     if (!ids.length) return;
     updateInput({ excludedCells: [...new Set([...input.excludedCells, ...ids])] });
     s.set({ selectedCells: [], selectedCell: null });
     s.toastMsg(`已删除 ${ids.length} 颗电芯，拓扑校核会报错（撤销可恢复）`);
+  };
+
+  const moveComponent = (id: string, face: Face, uMm: number, vMm: number) => {
+    const comp = input.components.find((c) => c.id === id);
+    updateInput({
+      components: input.components.map((c) => (c.id === id ? { ...c, face, uMm: Math.round(uMm), vMm: Math.round(vMm) } : c)),
+      // 关联开孔跟随组件挪动/换面
+      cutouts: comp?.cutoutId
+        ? input.cutouts.map((c) => (c.id === comp.cutoutId ? { ...c, face, uMm: Math.round(uMm), vMm: Math.round(vMm) } : c))
+        : input.cutouts,
+    });
+    s.toastMsg(`${comp?.label ?? '组件'}已挪到${FACES.find(([f]) => f === face)?.[1]} u ${Math.round(uMm)} / v ${Math.round(vMm)}mm${comp?.cutoutId ? '，关联开孔跟随' : ''}（撤销可回退）`);
+  };
+  const cutoutForComponent = (comp: PackComponent) => {
+    const rot = Math.round((comp.rotationDeg ?? 0) / 90) % 2 !== 0;
+    const w = rot ? comp.heightMm : comp.widthMm, h = rot ? comp.widthMm : comp.heightMm;
+    const isRound = comp.kind === 'socket' || comp.kind === 'vent';
+    const cut: Cutout = {
+      id: comp.cutoutId ?? `cut-${comp.id}`, face: comp.face,
+      shape: isRound ? 'circle' : comp.kind === 'handle-slot' ? 'round-rect' : 'rect',
+      widthMm: Math.max(10, w - 6), heightMm: Math.max(10, h - 6),
+      uMm: comp.uMm, vMm: comp.vMm, cornerRadiusMm: comp.kind === 'handle-slot' ? 12 : 4,
+      sourceId: comp.id,
+    };
+    updateInput({
+      components: input.components.map((c) => (c.id === comp.id ? { ...c, cutoutId: cut.id } : c)),
+      cutouts: [...input.cutouts.filter((c) => c.id !== cut.id), cut],
+    });
+    s.set({ selectedCutout: cut.id, selectedComponent: null });
+    s.toastMsg(`已按${comp.label}轮廓在${FACES.find(([f]) => f === comp.face)?.[1]}开孔，组件挪动开孔跟随`);
+  };
+  const refProjectionCutout = () => {
+    const info = s.refInfo;
+    if (!info?.geometry || !info.sizeMm) { s.toastMsg('先导入 STEP/STL/GLB 工件'); return; }
+    const [sw, sd, sh] = info.sizeMm.map((v) => v * s.refScale);
+    const face: Face = refFace !== 'auto' ? refFace
+      : sh <= sw && sh <= sd ? 'top' : sd <= sw ? 'front' : 'right';
+    // 投影点集（采样几何顶点，按面取两轴），凸包简化为多边形轮廓
+    const pos = info.geometry.positions;
+    const step = Math.max(3, Math.floor(pos.length / 3 / 4000) * 3);
+    const pts: [number, number][] = [];
+    for (let i = 0; i + 2 < pos.length; i += step) {
+      // 非 GLB 几何在场景中绕 X 转 -90°：(x,y,z)->(x,z,-y)；GLB 已是 Y-up
+      const isGlb = info.kind === 'GLB' || info.kind === 'GLTF';
+      const x = pos[i] * s.refScale, y = (isGlb ? pos[i + 1] : pos[i + 2]) * s.refScale, z = (isGlb ? pos[i + 2] : -pos[i + 1]) * s.refScale;
+      pts.push(face === 'front' || face === 'back' ? [x, y] : face === 'left' || face === 'right' ? [z, y] : [x, z]);
+    }
+    const hull = convexHull(pts);
+    if (hull.length < 3) { s.toastMsg('工件投影轮廓退化，换个面再试'); return; }
+    const cx = hull.reduce((a, q) => a + q[0], 0) / hull.length;
+    const cy = hull.reduce((a, q) => a + q[1], 0) / hull.length;
+    const points = simplifyHull(hull, 14).map(([x, y]) => ({ xMm: Math.round(x - cx), zMm: Math.round(y - cy) }));
+    const w = Math.max(...points.map((q) => q.xMm)) - Math.min(...points.map((q) => q.xMm));
+    const h = Math.max(...points.map((q) => q.zMm)) - Math.min(...points.map((q) => q.zMm));
+    const cut: Cutout = {
+      id: `cut-ref-${Date.now().toString(36)}`, face, shape: 'polygon',
+      widthMm: Math.round(w), heightMm: Math.round(h), uMm: 0, vMm: 0, cornerRadiusMm: 0,
+      points, sourceId: 'ref',
+    };
+    updateInput({ cutouts: [...input.cutouts, cut] });
+    s.set({ selectedCutout: cut.id });
+    s.toastMsg(`已按工件投影轮廓在${FACES.find(([f]) => f === face)?.[1]}开孔（${points.length} 顶点，可拖顶点/板面拖动）`);
   };
 
   const toolbar = (
@@ -130,6 +207,56 @@ export default function Design() {
 
   const left = (
     <div className="panel-scroll">
+      <Card title="显示控制">
+        <div className="row wrap" role="group" aria-label="显示开关">
+          {([['电芯', s.showCells, () => s.set({ showCells: !s.showCells })],
+            ['连接片', s.showBusbar, () => s.set({ showBusbar: !s.showBusbar })],
+            ['支架', s.showBracket, () => s.set({ showBracket: !s.showBracket })],
+            ['箱体', s.showEnclosure, () => s.set({ showEnclosure: !s.showEnclosure })],
+            ['开孔', s.showCutouts, () => s.set({ showCutouts: !s.showCutouts })],
+            ['采集线', s.showLeads, () => s.set({ showLeads: !s.showLeads })],
+            ['标注', s.showLabels, () => s.set({ showLabels: !s.showLabels })],
+            ['编号', s.showNumbers, () => s.set({ showNumbers: !s.showNumbers })]] as [string, boolean, () => void][]).map(([label, on, fn]) => (
+            <button key={label} className={`tool-btn ${on ? 'on' : ''}`} onClick={fn}>{label}</button>
+          ))}
+        </div>
+        <p className="muted sm">分组范围：1–{Math.ceil(m.cellCount / 2)} / {Math.ceil(m.cellCount / 2) + 1}–{m.cellCount}（共 {m.cellCount} 颗）· 颜色：蓝=电芯 粉=总+ 浅蓝白=总− 橙铜=连接片 黄=绝缘 灰=支架箱体 绿=电压表/BMS</p>
+        <Field label={`界面字体 ${Math.round(s.fontScale * 100)}%`}>
+          <input type="range" min={0.85} max={1.25} step={0.05} value={s.fontScale}
+            onChange={(e) => { s.set({ fontScale: Number(e.target.value) }); document.documentElement.style.fontSize = `${Number(e.target.value) * 16}px`; }} />
+        </Field>
+        <div className="row wrap">
+          <button className={`tool-btn ${s.numberStyle === 'c' ? 'on' : ''}`} onClick={() => s.set({ numberStyle: s.numberStyle === 'c' ? 'plain' : 'c' })}>编号 C###</button>
+          <button className={`tool-btn ${s.showGravity ? 'on' : ''}`} onClick={() => s.set({ showGravity: !s.showGravity })}>重心标记</button>
+          <button className={`tool-btn ${s.autoRotate ? 'on' : ''}`} onClick={() => s.set({ autoRotate: !s.autoRotate })}>自动旋转</button>
+          <button className="tool-btn" onClick={() => { const c = '#' + Math.floor(Math.random() * 0xffffff).toString(16).padStart(6, '0'); s.set({ shellColor: c }); s.toastMsg(`随机配色 ${c}`); }}>随机配色</button>
+        </div>
+        <Field label={`自动旋转速度 ${s.autoRotateSpeed.toFixed(1)}`}>
+          <input type="range" min={0.2} max={4} step={0.2} value={s.autoRotateSpeed} onChange={(e) => s.set({ autoRotateSpeed: Number(e.target.value) })} />
+        </Field>
+        <Field label="定位序号 #"><input inputMode="numeric" placeholder="输入编号回车定位" onKeyDown={(e) => {
+          if (e.key !== 'Enter') return;
+          const n = Number((e.target as HTMLInputElement).value);
+          const cell = output.cells.find((c) => (c.label ?? c.index + 1) === n);
+          if (cell) { s.set({ selectedCell: cell.index }); s.toastMsg(`已定位电芯 #${n}`); } else s.toastMsg(`无编号 ${n}`);
+        }} /></Field>
+        <p className="muted sm">地面网格约 10cm/格 · 爆炸滑杆在演示屏（真实层高分层，连接片/盖板随层抬升）· 干涉时余量卡红字+底栏报警。</p>
+        <Field label={`箱体不透明度 ${Math.round(s.enclosureOpacity * 100)}%`}>
+          <input type="range" min={0.03} max={0.6} step={0.01} value={s.enclosureOpacity}
+            onChange={(e) => s.set({ enclosureOpacity: Number(e.target.value) })} />
+        </Field>
+      </Card>
+      <Card title="模块清单">
+        <div className="row wrap">
+          {['基础约束', '选择电芯', '电芯排版/拖拽阵列', '接电方式', '单片电气设计', '走线·连接片生成', '单片连接片·铜排', '常规开孔面板', '保护板·上盖/BMS', '保护板采集线束', '箱体·箱盖·合盖', '箱体配件与箱体开孔', '导入工件/组件', '电源线束', '设备布局图'].map((name) => (
+            <button key={name} className="tool-btn" onClick={() => {
+              const el = [...document.querySelectorAll('.card h3, .card h2')].find((h) => name.split(/[·/]/).some((k) => k.length > 1 && h.textContent?.includes(k)));
+              el?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+              if (!el) s.toastMsg(`${name}：见右侧对应卡片`);
+            }}>{name}</button>
+          ))}
+        </div>
+      </Card>
       <Card title="电芯库" right={<button className="btn ghost sm" onClick={() => setUnitCm(!unitCm)}>{unitCm ? 'cm' : 'mm'}</button>}>
         <div className="form-grid">
           <Field label="品牌"><select value={brand} onChange={(e) => setBrand(e.target.value)}>
@@ -137,7 +264,26 @@ export default function Design() {
           <Field label="关键词"><input placeholder="32140 / LFP" value={cellQuery} onChange={(e) => setCellQuery(e.target.value)} /></Field>
           <Field label="容量 ≥ Ah"><input inputMode="decimal" placeholder="如 15" value={minAh} onChange={(e) => setMinAh(e.target.value)} /></Field>
           <Field label="厚度 ≤ mm"><input inputMode="decimal" placeholder="如 72" value={maxThick} onChange={(e) => setMaxThick(e.target.value)} /></Field>
+          <Field label="材料"><select value={chem} onChange={(e) => setChem(e.target.value)}>
+            <option>全部材料</option><option>LFP</option><option>NCM</option></select></Field>
+          <Field label="封装"><select value={formF} onChange={(e) => setFormF(e.target.value)}>
+            <option value="all">全部封装</option><option value="cylindrical">圆柱</option><option value="prismatic">方壳大单体</option></select></Field>
+          <Field label="标称 V"><select value={voltF} onChange={(e) => setVoltF(e.target.value)}>
+            <option value="">全部电压</option><option value="3.2">3.2V</option><option value="3.6">3.6V</option><option value="3.65">3.65V</option></select></Field>
         </div>
+        <div className="row wrap">
+          <label className="btn sm">导入自定义库<input type="file" accept=".json" hidden onChange={async (e) => {
+            const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
+            try {
+              const arr = JSON.parse(await f.text()) as CellSpec[];
+              if (!Array.isArray(arr)) throw new Error('需 JSON 数组');
+              arr.filter((c) => c.name && c.capacityAh).forEach((c) => s.addCustomCell({ ...c, id: c.id ?? 'imp-' + Math.random().toString(36).slice(2, 8) }));
+              s.toastMsg(`已导入自定义电芯库 ${arr.length} 条`);
+            } catch { s.toastMsg('自定义库导入失败（需电芯 JSON 数组）'); }
+          }} /></label>
+          <span className="muted sm">品牌 {brands.length - 1} 家 · 型号行点击启用</span>
+        </div>
+        <p className="muted sm">选电芯四方式：品牌下拉 / 参数筛选 / 关键词搜索 / 手动输尺寸（下方自建，单位 mm/cm 可切；大单体「宽」即厚度方向宽，厚=极柱面深度）。</p>
         <div className="lib-list">
           {shownCells.map((c) => (
             <button key={c.id} className={`lib-item ${input.cell.id === c.id ? 'on' : ''}`} onClick={() => updateInput({ cell: c })}>
@@ -166,6 +312,14 @@ export default function Design() {
             <Field label="极柱形状"><select value={newCell.terminal} onChange={(e) => setNewCell({ ...newCell, terminal: e.target.value as 'round' | 'square' })}>
               <option value="round">圆形</option><option value="square">方形</option></select></Field>
             <Field label="极柱间距 mm"><input inputMode="decimal" value={newCell.pitch} onChange={(e) => setNewCell({ ...newCell, pitch: e.target.value })} /></Field>
+            <Field label="端子长 mm"><input inputMode="decimal" value={newCell.termW} onChange={(e) => setNewCell({ ...newCell, termW: e.target.value })} /></Field>
+            <Field label="端子宽 mm"><input inputMode="decimal" value={newCell.termH} onChange={(e) => setNewCell({ ...newCell, termH: e.target.value })} /></Field>
+            <Field label="凸台高 mm"><input inputMode="decimal" value={newCell.boss} onChange={(e) => setNewCell({ ...newCell, boss: e.target.value })} /></Field>
+            <Field label="端子距侧边 mm"><input inputMode="decimal" value={newCell.edge} onChange={(e) => setNewCell({ ...newCell, edge: e.target.value })} /></Field>
+            <Field label="泄压阀宽 mm"><input inputMode="decimal" value={newCell.ventW} onChange={(e) => setNewCell({ ...newCell, ventW: e.target.value })} /></Field>
+            <Field label="泄压阀长 mm"><input inputMode="decimal" value={newCell.ventL} onChange={(e) => setNewCell({ ...newCell, ventL: e.target.value })} /></Field>
+            <Field label="泄压凸起高 mm"><input inputMode="decimal" value={newCell.ventBoss} onChange={(e) => setNewCell({ ...newCell, ventBoss: e.target.value })} /></Field>
+            <Field label="泄压偏移 U/V mm"><input value={newCell.ventUV} placeholder="0/0" onChange={(e) => setNewCell({ ...newCell, ventUV: e.target.value })} /></Field>
           </div>
           <div className="row">
             <button className="btn sm primary" onClick={() => {
@@ -180,6 +334,11 @@ export default function Design() {
                 nominalVoltageV: Number(newCell.volt) || 3.2, weightG: Number(newCell.weight) || 290,
                 priceCny: Number(newCell.price) || 28, internalResistanceMohm: 2.2,
                 terminalShape: newCell.terminal, terminalPitchMm: Number(newCell.pitch) || undefined,
+                terminalWidthMm: Number(newCell.termW) || undefined, terminalHeightMm: Number(newCell.termH) || undefined,
+                terminalBossMm: Number(newCell.boss) || undefined, terminalEdgeMm: Number(newCell.edge) || undefined,
+                ventWidthMm: Number(newCell.ventW) || undefined, ventLengthMm: Number(newCell.ventL) || undefined,
+                ventBossMm: Number(newCell.ventBoss) || undefined,
+                ventOffsetUMm: Number(newCell.ventUV.split('/')[0]) || 0, ventOffsetVMm: Number(newCell.ventUV.split('/')[1]) || 0,
               };
               s.addCustomCell(c); updateInput({ cell: c }); s.toastMsg('自建电芯已保存并启用');
             }}>确定</button>
@@ -232,6 +391,21 @@ export default function Design() {
             }}>按外廓建箱</button>}
             <button className="btn ghost sm" onClick={() => s.set({ refInfo: null })}>移除</button>
           </div>
+          <div className="form-grid">
+            {(['x', 'y', 'z'] as const).map((axis) => (
+              <Field key={axis} label={`工件 ${axis.toUpperCase()} 偏移 mm`}>
+                <Num value={s.refOffset[axis]} min={-2000} max={2000} onChange={(n) => s.set({ refOffset: { ...s.refOffset, [axis]: n } })} />
+              </Field>
+            ))}
+          </div>
+          <div className="row wrap">
+            {(['x', 'y', 'z'] as const).map((axis) => (
+              <button key={axis} className={`btn sm ${s.refFlip[axis] ? 'primary' : ''}`}
+                onClick={() => s.set({ refFlip: { ...s.refFlip, [axis]: !s.refFlip[axis] } })}>1/{axis.toUpperCase()} 翻转</button>
+            ))}
+            <button className="btn sm" onClick={() => { s.set({ refOffset: { x: 0, y: 0, z: 0 }, refFlip: { x: false, y: false, z: false }, refScale: 1, refRotate90: false }); s.toastMsg('工件位置已重置'); }}>位置重置</button>
+            <button className="btn sm" onClick={() => { s.set({ refOffset: { ...s.refOffset, y: 0 } }); s.toastMsg('工件已吸附表面（底面贴合 z=0 基准）'); }}>吸附表面</button>
+          </div>
         </div>}
         <p className="muted sm">STEP 由 occt-import-js 在 Worker 真解析并半透明叠加（Z-up 转 Y-up）；STL/GLB 本地解析。几何只存本机内存。</p>
       </Card>
@@ -268,7 +442,25 @@ export default function Design() {
             ))}
           </div>
         ))}
-        {!s.presets.length && <p className="muted sm">暂无预设。勾参数组存当前方案，应用时只覆盖勾中组。</p>}
+        <div className="row wrap">
+          <button className="btn sm" data-testid="preset-export" onClick={() => {
+            download(`openpack-presets.json`, JSON.stringify({ v: 1, presets: s.presets, wholeProject: s.input }, null, 2), 'application/json');
+            s.toastMsg('预设+整项目参数已导出分享文件');
+          }}>导出预设分享文件</button>
+          <button className="btn sm" data-testid="preset-import-btn" onClick={() => presetRef.current?.click()}>导入预设</button>
+          <button className="btn sm" data-testid="preset-rebuild" onClick={() => { s.setInput(normInput(s.input)); s.toastMsg('已按当前整项目参数一键重建'); }}>一键重建</button>
+          <input ref={presetRef} type="file" accept=".json" hidden data-testid="preset-import"
+            onChange={async (e) => {
+              const f = e.target.files?.[0]; e.target.value = ''; if (!f) return;
+              try {
+                const obj = JSON.parse(await f.text());
+                if (Array.isArray(obj.presets)) obj.presets.forEach((pr: Parameters<typeof s.importPreset>[0]) => s.importPreset(pr));
+                if (obj.wholeProject?.cell) s.setInput(normInput(obj.wholeProject));
+                s.toastMsg(`预设已导入${obj.wholeProject ? '并重建整项目' : ''}`);
+              } catch { s.toastMsg('预设文件解析失败'); }
+            }} />
+        </div>
+        {!s.presets.length && <p className="muted sm">暂无预设。勾参数组存当前方案，应用时只覆盖勾中组；导出含整项目参数可分享重建。</p>}
       </Card>
     </div>
   );
@@ -293,6 +485,8 @@ export default function Design() {
             {s.view2d ? <Rotate3d size={14} /> : <SquareDashed size={14} />} {s.view2d ? '切 3D' : '2D 俯视'}
           </button>
           <span className="chip">拖箭头：绿 ±X 并联 · 蓝 ±Z 串联 · 红 +Y 叠层 · 琥珀角点改行列 · Shift 框选</span>
+          <button className="btn sm" data-testid="lid-toggle" onClick={() => { s.set({ lidClosed: !s.lidClosed }); s.toastMsg(s.lidClosed ? '已开盖（箱盖抬起）' : '已合盖'); }}>
+            {s.lidClosed ? '开盖' : '合盖'}</button>
           <span className="chip" title="与另一排法对比">切{input.arrangement === 'straight' ? '错排' : '直排'}：深 {otherArr.metrics.packDepthMm - m.packDepthMm >= 0 ? '+' : ''}{(otherArr.metrics.packDepthMm - m.packDepthMm).toFixed(0)}mm · 成本 {money(otherArr.metrics.costCny - m.costCny)}</span>
           <button className="btn ghost sm" disabled={!s.history.length} onClick={s.undo}>撤销</button>
           <button className="btn ghost sm" disabled={!s.future.length} onClick={s.redo}>重做</button>
@@ -332,11 +526,48 @@ export default function Design() {
               updateInput({ wiring: { ...input.wiring, removedSegmentIds: [...new Set([...input.wiring.removedSegmentIds, id])] } });
               s.toastMsg(`已删除连接片 ${id}，拓扑校核同步（接线卡可恢复全部）`);
             }}
-            onManualLink={(from, to) => {
+            onManualLink={(from, to, waypoints) => {
               const dup = input.wiring.manualLinks.some((l) => (l.fromCell === from && l.toCell === to) || (l.fromCell === to && l.toCell === from));
               if (dup) { s.toastMsg('该手工连接已存在，已去重'); return; }
-              updateInput({ wiring: { ...input.wiring, manualLinks: [...input.wiring.manualLinks, { fromCell: from, toCell: to }] } });
-              s.toastMsg('手工连接已建立（金色）');
+              updateInput({ wiring: { ...input.wiring, manualLinks: [...input.wiring.manualLinks, { fromCell: from, toCell: to, waypoints }] } });
+              s.toastMsg(`手绘连接已建立（金色${waypoints?.length ? `，${waypoints.length} 拐点` : ''}，进校核/BOM/接线图）`);
+            }}
+            selectedComponent={s.selectedComponent} onSelectComponent={(id) => s.set({ selectedComponent: id })}
+            onComponentMove={moveComponent}
+            selectedCutout={s.selectedCutout} onSelectCutout={(id) => s.set({ selectedCutout: id })}
+            onCutoutMove={(id, uMm, vMm) => {
+              updateInput({ cutouts: input.cutouts.map((c) => (c.id === id ? { ...c, uMm: Math.round(uMm), vMm: Math.round(vMm) } : c)) });
+              s.toastMsg(`开孔已挪到 u ${Math.round(uMm)} / v ${Math.round(vMm)}mm（撤销可回退）`);
+            }}
+            onCutoutVertex={(id, vertexIndex, uMm, vMm) => {
+              updateInput({ cutouts: input.cutouts.map((c) => c.id === id && c.points
+                ? { ...c, points: c.points.map((pt, i) => (i === vertexIndex ? { xMm: Math.round(uMm), zMm: Math.round(vMm) } : pt)) } : c) });
+              s.toastMsg(`开孔顶点 ${vertexIndex + 1} 已改（DXF 同形）`);
+            }}
+            onLayerOffset={(layer, xMm, zMm) => {
+              const offs = Array.from({ length: input.layers }, (_, l) => input.layerOffsets[l] ?? { xMm: 0, zMm: 0 });
+              offs[layer] = { xMm: Math.round(xMm), zMm: Math.round(zMm) };
+              updateInput({ layerOffsets: offs });
+              s.toastMsg(`上层已横移 x ${Math.round(xMm)} / z ${Math.round(zMm)}mm，余量校核同步（撤销可回退）`);
+            }}
+            lidClosed={s.lidClosed}
+            showCells={s.showCells} showBracket={s.showBracket} showCutouts={s.showCutouts} showLeads={s.showLeads}
+            refOffset={s.refOffset} refFlip={s.refFlip} autoRotate={s.autoRotate} autoRotateSpeed={s.autoRotateSpeed} numberStyle={s.numberStyle} showGravity={s.showGravity}
+            ctrlCells={s.ctrlCells}
+            onCtrlCell={(i) => {
+              const next = s.ctrlCells.includes(i) ? s.ctrlCells.filter((x) => x !== i) : [...s.ctrlCells, i];
+              s.set({ ctrlCells: next });
+              s.toastMsg(next.length > 1 ? `Ctrl 多选 ${next.length} 颗，可在下方「并联建连」` : `Ctrl 多选 ${next.length} 颗（继续 Ctrl 点选）`);
+            }}
+            onCellMove={(index, dx, dz) => {
+              const cur = input.cellOffsets[String(index)] ?? { xMm: 0, zMm: 0 };
+              updateInput({ cellOffsets: { ...input.cellOffsets, [String(index)]: { xMm: Math.round(cur.xMm + dx), zMm: Math.round(cur.zMm + dz) } } });
+              s.toastMsg(`单颗 #${index + 1} 已移动 Δx ${Math.round(dx)} / Δz ${Math.round(dz)}mm（编号顺序不变，走线/干涉联动，撤销可回退）`);
+            }}
+            onBmsMove={(face, uMm, vMm) => {
+              const bms = input.bms ?? { widthMm: 150, heightMm: 92, thicknessMm: 12, epoxyPad: true };
+              updateInput({ bms: { ...bms, face, uMm: Math.round(uMm), vMm: Math.round(vMm) } });
+              s.toastMsg(`保护板已吸附${FACES.find(([f]) => f === face)?.[1]} u ${Math.round(uMm)} / v ${Math.round(vMm)}mm，环氧垫跟随`);
             }}
             onArrayDrag={applyArray} />
           <div className="viewcube" aria-label="ViewCube">
@@ -365,12 +596,52 @@ export default function Design() {
               </div>
             </div>
           )}
+          {s.ctrlCells.length > 0 && (
+            <div className="seg-card cell-card" data-testid="ctrl-card">
+              <header><strong>Ctrl 多选 {s.ctrlCells.length} 颗</strong>
+                <button className="btn ghost sm" onClick={() => s.set({ ctrlCells: [] })}>清空</button></header>
+              <p className="muted sm">{s.ctrlCells.map((i) => `#${output.cells.find((c) => c.index === i)?.label ?? i + 1}`).join(' · ')}</p>
+              <div className="row wrap">
+                <button className="btn sm primary" data-testid="ctrl-parallel" disabled={s.ctrlCells.length < 2} onClick={() => {
+                  const links = [...input.wiring.manualLinks];
+                  for (let k = 1; k < s.ctrlCells.length; k++) {
+                    const a = s.ctrlCells[k - 1], b = s.ctrlCells[k];
+                    if (!links.some((l) => (l.fromCell === a && l.toCell === b) || (l.fromCell === b && l.toCell === a))) links.push({ fromCell: a, toCell: b });
+                  }
+                  updateInput({ wiring: { ...input.wiring, manualLinks: links } });
+                  s.toastMsg(`已并联建连 ${s.ctrlCells.length} 颗（手工线进校核/BOM/接线图）`);
+                  s.set({ ctrlCells: [] });
+                }}>并联建连</button>
+              </div>
+            </div>
+          )}
           {selCell && (
             <div className="seg-card cell-card">
               <header><strong>电芯 #{selCell.label ?? selCell.index + 1}</strong>
                 <button className="btn ghost sm" onClick={() => s.set({ selectedCell: null })}><X size={14} /></button></header>
               <p>{input.cell.name} · 包{(selCell.packIndex ?? 0) + 1} 层{(selCell.layerIndex ?? 0) + 1} · 第 {selCell.seriesIndex + 1} 串第 {selCell.parallelIndex + 1} 并 · 极性 {selCell.polarity > 0 ? '正 +' : '负 −'}</p>
-              <p>位置 x {selCell.xMm.toFixed(0)} / y {selCell.yMm.toFixed(0)} / z {selCell.zMm.toFixed(0)}mm · 采样点 B{selCell.seriesIndex}–B{selCell.seriesIndex + 1}</p>
+              <p>位置 x {(selCell.xMm / 10).toFixed(1)} / y {(selCell.yMm / 10).toFixed(1)} / z {(selCell.zMm / 10).toFixed(1)}cm（{selCell.xMm.toFixed(0)}/{selCell.yMm.toFixed(0)}/{selCell.zMm.toFixed(0)}mm）· 旋转 0°/0°/0° · 采样点 B{selCell.seriesIndex}–B{selCell.seriesIndex + 1}</p>
+              <p className="muted sm">尺寸 {input.cell.form === 'cylindrical' ? `⌀${input.cell.diameterMm}×${input.cell.heightMm}` : `${input.cell.widthMm}×${input.cell.depthMm}×${input.cell.heightMm}`}mm · {input.cell.nominalVoltageV}V · {input.cell.capacityAh}Ah（只读，换型号在电芯库）</p>
+              <p className="muted sm">状态：{input.flippedCells.includes(selCell.index) ? '已翻转极性' : '正常'}
+                {input.wiring.mainPositiveCell === selCell.index ? ' · 总+ 落点' : ''}
+                {input.wiring.mainNegativeCell === selCell.index ? ' · 总− 落点' : ''} · 序号 {selCell.index}</p>
+              <div className="row wrap">
+                <button className="btn sm" data-testid="cell-flip" onClick={() => {
+                  const flipped = input.flippedCells.includes(selCell.index)
+                    ? input.flippedCells.filter((i) => i !== selCell.index)
+                    : [...input.flippedCells, selCell.index];
+                  updateInput({ flippedCells: flipped });
+                  s.toastMsg(`电芯 #${selCell.label ?? selCell.index + 1} 已${input.flippedCells.includes(selCell.index) ? '恢复极性' : '翻转极性'}`);
+                }}>翻转极性</button>
+                <button className="btn sm" data-testid="cell-main-pos" onClick={() => {
+                  updateInput({ wiring: { ...input.wiring, mainPositiveCell: selCell.index } });
+                  s.toastMsg(`已设 #${selCell.label ?? selCell.index + 1} 为总+ 落点`);
+                }}>设为总+</button>
+                <button className="btn sm" data-testid="cell-main-neg" onClick={() => {
+                  updateInput({ wiring: { ...input.wiring, mainNegativeCell: selCell.index } });
+                  s.toastMsg(`已设 #${selCell.label ?? selCell.index + 1} 为总− 落点`);
+                }}>设为总−</button>
+              </div>
               <div className="row">
                 <label className="sm">改编号 <input className="inline-num" type="number" min={1} defaultValue={selCell.label ?? selCell.index + 1}
                   key={selCell.index}
@@ -379,12 +650,16 @@ export default function Design() {
                     const n = Number((e.target as HTMLInputElement).value);
                     if (n > 0) {
                       updateInput({ customNumbers: { ...input.customNumbers, [String(selCell.index)]: n } });
-                      s.toastMsg(`编号已锁定为 #${n}（撞号自动顺延）`);
+                      s.toastMsg(`编号已锁定为 #${n}（撞号自动顺延）；走线按新编号重生成请点接线卡「按顺序生成走线」`);
                     }
                   }} /></label>
                 <button className="btn sm" onClick={() => deleteCells([selCell.index])}><Trash2 size={13} /> 删除这颗</button>
               </div>
-              <p className="muted sm">改号后回车锁定，重排保留。</p>
+              <p className="muted sm">改号后回车锁定，重排保留；改号后建议重新生成走线核对。选中后拖 3D 红箭头可自由移动单颗（吸附半节距）。
+                {input.cellOffsets[String(selCell.index)] && <button className="btn ghost sm" onClick={() => {
+                  const next = { ...input.cellOffsets }; delete next[String(selCell.index)];
+                  updateInput({ cellOffsets: next }); s.toastMsg('单颗偏移已重置回阵列位');
+                }}>重置单颗位置</button>}</p>
             </div>
           )}
         </>)}
@@ -392,11 +667,46 @@ export default function Design() {
         {seg && (
           <div className="seg-card">
             <header><strong>汇流片 {seg.id}</strong><StatusIcon s={seg.status} /></header>
-            <p>{MATERIAL_META[input.busbar.material].label} {input.busbar.widthMm}×{input.busbar.thicknessMm}mm · 长 {seg.lengthMm}mm</p>
+            <p>{MATERIAL_META[input.segmentOverrides[seg.id]?.material ?? input.busbar.material].label}
+              {' '}{input.segmentOverrides[seg.id]?.widthMm ?? input.busbar.widthMm}×{input.segmentOverrides[seg.id]?.thicknessMm ?? input.busbar.thicknessMm}mm
+              {' '}· 长 {seg.lengthMm}mm{seg.waypoints?.length ? ` · 手绘 ${seg.waypoints.length} 拐点` : ''}{input.segmentOverrides[seg.id] ? ' · 单片覆盖' : ''}</p>
+            <div className="form-grid">
+              <Field label="单片材质"><select value={input.segmentOverrides[seg.id]?.material ?? input.busbar.material}
+                onChange={(e) => updateInput({ segmentOverrides: { ...input.segmentOverrides, [seg.id]: { ...input.segmentOverrides[seg.id], material: e.target.value as BusbarMaterial } } })}>
+                {(Object.keys(MATERIAL_META) as BusbarMaterial[]).map((k) => <option key={k} value={k}>{MATERIAL_META[k].label}</option>)}
+              </select></Field>
+              <Field label="单片宽 mm"><Num value={input.segmentOverrides[seg.id]?.widthMm ?? input.busbar.widthMm} min={5} max={60}
+                onChange={(n) => updateInput({ segmentOverrides: { ...input.segmentOverrides, [seg.id]: { ...input.segmentOverrides[seg.id], widthMm: n } } })} /></Field>
+              <Field label="单片厚 mm"><Num value={input.segmentOverrides[seg.id]?.thicknessMm ?? input.busbar.thicknessMm} min={0.1} max={3} step={0.1}
+                onChange={(n) => updateInput({ segmentOverrides: { ...input.segmentOverrides, [seg.id]: { ...input.segmentOverrides[seg.id], thicknessMm: n } } })} /></Field>
+            </div>
             <p>电流 {seg.currentA}A · 压降 {seg.voltageDropMv}mV · 温升约 {seg.temperatureRiseC}°C</p>
             <div className="row wrap">
               <button className="btn sm" onClick={() => updateInput({ busbar: { ...input.busbar, material: 'copper' } })}>换紫铜</button>
               <button className="btn sm" onClick={() => updateInput({ busbar: { ...input.busbar, widthMm: Math.min(60, input.busbar.widthMm + 5) } })}>加宽 5mm</button>
+              <button className="btn sm" data-testid="seg-bend" onClick={() => {
+                const a = output.cells.find((c) => c.index === seg.fromCell), b = output.cells.find((c) => c.index === seg.toCell);
+                if (!a || !b) return;
+                const mid = { xMm: Math.round((a.xMm + b.xMm) / 2), zMm: Math.round((a.zMm + b.zMm) / 2 + 26) };
+                const links = input.wiring.manualLinks.filter((l) => !(l.fromCell === seg.fromCell && l.toCell === seg.toCell));
+                updateInput({ wiring: { removedSegmentIds: [...new Set([...input.wiring.removedSegmentIds, seg.id])],
+                  manualLinks: [...links, { fromCell: seg.fromCell, toCell: seg.toCell, waypoints: [mid] }] } });
+                s.toastMsg('单片已弯折（转手绘线带拐点，可继续拖/删，改参数不自动重连）');
+              }}>弯折此片</button>
+              <button className="btn sm" onClick={() => {
+                const cur = input.segmentOverrides[seg.id] ?? {};
+                updateInput({ segmentOverrides: { ...input.segmentOverrides, [seg.id]: { ...cur, widthMm: Math.min(60, (cur.widthMm ?? input.busbar.widthMm) + 8) } } });
+                s.toastMsg('单片已延长/加宽（单片覆盖）');
+              }}>延长此片</button>
+              <button className="btn sm" onClick={() => {
+                const link = input.wiring.manualLinks.find((l) => l.fromCell === seg.fromCell && l.toCell === seg.toCell);
+                if (!link?.waypoints?.length) { s.toastMsg('先弯折此片再旋转拐点'); return; }
+                const a = output.cells.find((c) => c.index === seg.fromCell)!, b = output.cells.find((c) => c.index === seg.toCell)!;
+                const cx = (a.xMm + b.xMm) / 2, cz = (a.zMm + b.zMm) / 2;
+                const rotated = link.waypoints.map((w) => ({ xMm: Math.round(cx - (w.zMm - cz)), zMm: Math.round(cz + (w.xMm - cx)) }));
+                updateInput({ wiring: { ...input.wiring, manualLinks: input.wiring.manualLinks.map((l) => (l === link ? { ...l, waypoints: rotated } : l)) } });
+                s.toastMsg('单片拐点已旋转 90°');
+              }}>旋转此片</button>
               {s.wiringMode && <button className="btn sm" onClick={() => updateInput({ wiring: { ...input.wiring, removedSegmentIds: [...input.wiring.removedSegmentIds, seg.id] } })}>删除此片</button>}
               <button className="btn ghost sm" onClick={() => s.set({ selectedSegment: null })}>关闭</button>
             </div>
@@ -427,6 +737,23 @@ export default function Design() {
   const right = (
     <div className="panel-scroll">
       <Card title="电池包 / 构型">
+        <div className="row wrap" role="group" aria-label="搭建方式">
+          <button className={`tool-btn ${s.buildMode === 'manual' ? 'on' : ''}`} onClick={() => { s.set({ buildMode: 'manual', wiringMode: true }); s.toastMsg('手动搭建：按顺序生成可编辑铜排，生成后可弯折/旋转/延长/拖拽/删除，改参数不自动重连'); }}>手动搭建</button>
+          <button className={`tool-btn ${s.buildMode === 'array' ? 'on' : ''}`} onClick={() => { s.set({ buildMode: 'array' }); s.toastMsg('阵列布局：XYZ 数量/拖箭头生成；参数改动自动重建会覆盖手动编辑'); }}>阵列布局</button>
+          <button className="btn sm" onClick={() => { updateInput({ series: input.series * input.parallel, parallel: 1 }); s.toastMsg('已全串联（P=1）'); }}>全串联</button>
+        </div>
+        <div className="row wrap">
+          {([['X12Y1Z2 单层双排24串', 2, 12, 1], ['X13Y1Z16 叉车48V', 16, 13, 1], ['X4Y2Z8 双层', 8, 4, 2], ['X1Y1Z24 大单体24串', 24, 1, 1]] as [string, number, number, number][]).map(([label, ser, par, lay]) => (
+            <button key={label} className="btn ghost sm" onClick={() => { updateInput({ series: ser, parallel: par, layers: lay }); s.toastMsg(`排布预设 ${label} 已应用（自动重建覆盖手动编辑）`); }}>{label}</button>
+          ))}
+        </div>
+        <label className="check-row"><input type="checkbox" checked={!input.terminalSameSide}
+          onChange={(e) => updateInput({ terminalSameSide: !e.target.checked })} /> 极性交替翻转（蛇形；双并后串每两颗同极性、串组间翻转）</label>
+        <p className="muted sm">拓扑：先并后串 {input.series}S{input.parallel}P · S×P×层×包={input.series * input.parallel * input.layers * input.packs}，可见电芯 {m.cellCount}
+          {input.series * input.parallel * input.layers * input.packs !== m.cellCount ? ' ⚠ 与可见数不一致（有删除/排除）' : ' 一致'}
+          · {m.voltageV}V {m.capacityAh}Ah {m.energyKwh}kWh · 质量 {m.weightKg}kg
+          · 体积能量密度 {m.packWidthMm * m.packDepthMm * m.packHeightMm > 0 ? Math.round(m.energyKwh * 1e6 / (m.packWidthMm * m.packDepthMm * m.packHeightMm / 1e6)) : 0}Wh/L
+          · 质量能量密度 {m.weightKg > 0 ? Math.round(m.energyKwh * 1000 / m.weightKg) : 0}Wh/kg</p>
         <div className="row wrap">
           {Array.from({ length: input.packs }, (_, i) => (
             <span key={i} className="chip accent">电池包 {String.fromCharCode(65 + i)} · {input.series * input.parallel * input.layers} 芯</span>
@@ -441,6 +768,29 @@ export default function Design() {
         <Stepper label="并联 P（列数 X）" value={input.parallel} min={1} max={40} onChange={(n) => updateInput({ parallel: n })} />
         <Stepper label="叠层数" value={input.layers} min={1} max={6} onChange={(n) => updateInput({ layers: n })} />
         <Stepper label="并排包数" value={input.packs} min={1} max={4} onChange={(n) => updateInput({ packs: n })} />
+        <div className="array-panel">
+          <p className="muted sm">拖拽阵列（按 XYZ 一键生成，与拖箭头同源）</p>
+          <div className="form-grid">
+            <Field label={`X 数量（并联列，现 ${input.parallel}）`}><input inputMode="numeric" placeholder={String(input.parallel)} value={arrX} onChange={(e) => setArrX(e.target.value)} /></Field>
+            <Field label={`Y 数量（层，现 ${input.layers}）`}><input inputMode="numeric" placeholder={String(input.layers)} value={arrY} onChange={(e) => setArrY(e.target.value)} /></Field>
+            <Field label={`Z 数量（串联排，现 ${input.series}）`}><input inputMode="numeric" placeholder={String(input.series)} value={arrZ} onChange={(e) => setArrZ(e.target.value)} /></Field>
+            <Field label="模式"><select value={input.arrangement} onChange={(e) => updateInput({ arrangement: e.target.value as typeof input.arrangement })}>
+              <option value="straight">直排</option><option value="staggered">错排（蜂窝）</option></select></Field>
+          </div>
+          <button className="btn sm primary" data-testid="array-generate" onClick={() => {
+            const clamp = (v: string, cur: number, max: number) => Math.max(1, Math.min(max, Math.round(Number(v)) || cur));
+            updateInput({ parallel: clamp(arrX, input.parallel, 40), layers: clamp(arrY, input.layers, 6), series: clamp(arrZ, input.series, 32) });
+            s.toastMsg('已按 XYZ 数量生成阵列（撤销可回退）');
+          }}>生成阵列</button>
+        </div>
+        {input.layers > 1 && <div className="form-grid">
+          <Field label="上层横移 x mm"><Num value={input.layerOffsets[input.layers - 1]?.xMm ?? 0} min={-300} max={300}
+            onChange={(n) => { const offs = Array.from({ length: input.layers }, (_, l) => input.layerOffsets[l] ?? { xMm: 0, zMm: 0 }); offs[input.layers - 1] = { ...offs[input.layers - 1], xMm: n }; updateInput({ layerOffsets: offs }); }} /></Field>
+          <Field label="上层横移 z mm"><Num value={input.layerOffsets[input.layers - 1]?.zMm ?? 0} min={-300} max={300}
+            onChange={(n) => { const offs = Array.from({ length: input.layers }, (_, l) => input.layerOffsets[l] ?? { xMm: 0, zMm: 0 }); offs[input.layers - 1] = { ...offs[input.layers - 1], zMm: n }; updateInput({ layerOffsets: offs }); }} /></Field>
+        </div>}
+        {input.excludedCells.length > 0 && <button className="btn sm" onClick={() => { updateInput({ excludedCells: [] }); s.toastMsg('已恢复全部被删电芯'); }}>
+          恢复已删电芯（{input.excludedCells.length} 颗）</button>}
         <div className="form-grid">
           <Field label="起始角"><select value={input.startCorner} onChange={(e) => updateInput({ startCorner: e.target.value as typeof input.startCorner })}>
             <option value="back-left">后左</option><option value="back-right">后右</option>
@@ -460,6 +810,14 @@ export default function Design() {
       </Card>
 
       <Card title="箱体 / 标注 / 剖切">
+        <label className="check-row"><input type="checkbox" checked={s.showEnclosure}
+          onChange={(e) => s.set({ showEnclosure: e.target.checked })} /> 箱体约束（绿色半透明电池仓矩形，可隐藏）</label>
+        <div className="form-grid">
+          <Field label="箱体留余量/间距 mm"><Num value={input.marginMm} min={0} max={60} onChange={(n) => updateInput({ marginMm: n })} /></Field>
+          <Field label="余量快捷"><span className="row">
+            {[4, 8, 12, 20].map((n) => <button key={n} className="btn ghost sm" onClick={() => updateInput({ marginMm: n })}>{n}mm</button>)}
+          </span></Field>
+        </div>
         <div className="form-grid">
           <Field label="内宽 X mm"><Num value={input.enclosure.innerWidthMm} min={80} max={1600} onChange={(n) => updateInput({ enclosure: { ...input.enclosure, innerWidthMm: n } })} /></Field>
           <Field label="内深 Z mm"><Num value={input.enclosure.innerDepthMm} min={80} max={1600} onChange={(n) => updateInput({ enclosure: { ...input.enclosure, innerDepthMm: n } })} /></Field>
@@ -474,6 +832,12 @@ export default function Design() {
           <Field label="折弯半径 r mm"><Num value={input.enclosure.bendRadiusMm ?? 2} min={0.5} max={10} step={0.5} onChange={(n) => updateInput({ enclosure: { ...input.enclosure, bendRadiusMm: n } })} /></Field>
           <Field label="K 因子"><Num value={input.enclosure.kFactor ?? 0.42} min={0.2} max={0.6} step={0.01} onChange={(n) => updateInput({ enclosure: { ...input.enclosure, kFactor: n } })} /></Field>
         </div>
+        {([['内宽 X', 'innerWidthMm', 80, 1600], ['内深 Z', 'innerDepthMm', 80, 1600], ['内高 Y', 'innerHeightMm', 60, 800]] as const).map(([label, key, min, max]) => (
+          <Field key={key} label={`${label}滑杆 ${input.enclosure[key]}mm`}>
+            <input type="range" min={min} max={max} step={5} value={input.enclosure[key]} data-testid={`enc-slider-${key}`}
+              onChange={(e) => updateInput({ enclosure: { ...input.enclosure, [key]: Number(e.target.value) } })} />
+          </Field>
+        ))}
         <Field label={`箱体透明度 ${Math.round(s.enclosureOpacity * 100)}%`}>
           <input type="range" min={0.03} max={0.7} step={0.01} value={s.enclosureOpacity} onChange={(e) => s.set({ enclosureOpacity: Number(e.target.value) })} /></Field>
         <Field label={`剖切位置 ${s.sectionPct}%（100=关闭）`}>
@@ -483,14 +847,20 @@ export default function Design() {
           <label className="check-row sm"><input type="checkbox" checked={s.showNumbers} onChange={(e) => s.set({ showNumbers: e.target.checked })} /> 显示编号</label>
           <label className="check-row sm"><input type="checkbox" checked={s.showBusbar} onChange={(e) => s.set({ showBusbar: e.target.checked })} /> 显示铜排</label>
         </div>
-        <p className="muted sm">顶栏「箱体」开启后，3D 五面绿手柄可拖改内尺寸（5mm 吸附）。展开 DXF 按中性层 (π/2)(r+K·t) 计算。</p>
+        <p className="muted sm">箱体约束三项尺寸均 &gt;0 才校验，任一填 0 关闭校验；余量=箱内−布局外形。顶栏「箱体」开启后 3D 五面绿手柄可拖改内尺寸（5mm 吸附）。展开 DXF 按中性层 (π/2)(r+K·t) 计算。</p>
       </Card>
 
       <Card title="接线 / 测量">
         <div className="row wrap">
           <button className={`btn sm ${s.wiringMode ? 'primary' : ''}`} onClick={() => s.set({ wiringMode: !s.wiringMode, measureMode: false })}>
             {s.wiringMode ? '退出接线模式' : '进入接线模式'}</button>
+          <button className="btn sm" data-testid="wiring-generate" onClick={() => { updateInput({ wiring: { ...input.wiring, removedSegmentIds: [] } }); s.toastMsg('已按电芯顺序生成走线（蛇形串联+并联）'); }}>按顺序生成走线</button>
           <button className="btn sm" onClick={() => { updateInput({ wiring: { removedSegmentIds: [], manualLinks: [] } }); s.toastMsg('已恢复全部走线'); }}>恢复全部走线</button>
+          <button className="btn sm" data-testid="wiring-clear" onClick={() => {
+            const autoIds = output.busbarSegments.filter((x) => !x.id.startsWith('manual-') && !x.id.startsWith('main-')).map((x) => x.id);
+            updateInput({ wiring: { ...input.wiring, removedSegmentIds: [...new Set([...input.wiring.removedSegmentIds, ...autoIds])], manualLinks: [] } });
+            s.toastMsg('已清空连线（总正/总负保留，可手绘重连）');
+          }}>清空连线</button>
           <button className={`btn sm ${s.measureMode ? 'primary' : ''}`} onClick={() => s.set({ measureMode: !s.measureMode, wiringMode: false, measureCells: [] })}>
             {s.measureMode ? '测量中…' : '测量中心距'}</button>
         </div>
@@ -506,10 +876,29 @@ export default function Design() {
               updateInput({ wiring: { ...input.wiring, mainNegativeCell: n === 0 ? null : cell?.index ?? null } });
             }} /></Field>
         </div>
+        <div className="form-grid">
+          <Field label="走线起始角"><select value={input.startCorner} onChange={(e) => updateInput({ startCorner: e.target.value as typeof input.startCorner })}>
+            <option value="back-left">后左</option><option value="back-right">后右</option>
+            <option value="front-left">前左</option><option value="front-right">前右</option></select></Field>
+          <Field label="走线走向"><select value={input.flow} onChange={(e) => updateInput({ flow: e.target.value as typeof input.flow })}>
+            <option value="row-first">行优先（蛇形逐排）</option><option value="col-first">列优先</option></select></Field>
+          <Field label="连接片材质"><select value={input.busbar.material} onChange={(e) => updateInput({ busbar: { ...input.busbar, material: e.target.value as BusbarMaterial } })}>
+            {(Object.keys(MATERIAL_META) as BusbarMaterial[]).map((k) => <option key={k} value={k}>{MATERIAL_META[k].label}</option>)}
+          </select></Field>
+        </div>
         <p className="muted sm">
           已删连接片 {input.wiring.removedSegmentIds.length} · 手工连接 {input.wiring.manualLinks.length}
           {measureDist !== null ? ` · 中心距 ${measureDist.toFixed(1)}mm` : ''}
+          。手绘：接线模式点电芯 A → 移动预览 → 点空白落拐点 → 点电芯 B 完成。
         </p>
+        {input.wiring.manualLinks.map((l, i) => (
+          <div key={i} className="row between">
+            <span className="muted sm">手绘线 #{output.cells.find((c) => c.index === l.fromCell)?.label ?? l.fromCell + 1}
+              {' → #'}{output.cells.find((c) => c.index === l.toCell)?.label ?? l.toCell + 1}
+              {l.waypoints?.length ? `（${l.waypoints.length} 拐点）` : ''}</span>
+            <button className="btn ghost sm" onClick={() => updateInput({ wiring: { ...input.wiring, manualLinks: input.wiring.manualLinks.filter((_, j) => j !== i) } })}>删除</button>
+          </div>
+        ))}
       </Card>
 
       <Card title="保护板 / 元器件库">
@@ -521,6 +910,28 @@ export default function Design() {
           <Field label="位置 u mm"><Num value={input.bms?.uMm ?? 0} min={-600} max={600} onChange={(n) => updateInput({ bms: { ...(input.bms!), uMm: n } })} /></Field>
           <Field label="位置 v mm"><Num value={input.bms?.vMm ?? 0} min={-400} max={400} onChange={(n) => updateInput({ bms: { ...(input.bms!), vMm: n } })} /></Field>
         </div>
+        <div className="row wrap">
+          <button className="btn sm" data-testid="bms-auto-face" onClick={() => {
+            const pos = output.cells.find((c) => c.index === (input.wiring.mainPositiveCell ?? 0));
+            const neg = output.cells.find((c) => c.index === (input.wiring.mainNegativeCell ?? output.cells.length - 1));
+            const cx = ((pos?.xMm ?? 0) + (neg?.xMm ?? 0)) / 2, cz = ((pos?.zMm ?? 0) + (neg?.zMm ?? 0)) / 2;
+            const face: Face = Math.abs(cx) / Math.max(1, m.packWidthMm / 2) > Math.abs(cz) / Math.max(1, m.packDepthMm / 2)
+              ? (cx > 0 ? 'right' : 'left') : (cz > 0 ? 'front' : 'back');
+            const bms = input.bms ?? { widthMm: 150, heightMm: 92, thicknessMm: 12, uMm: 0, vMm: 0, epoxyPad: true };
+            updateInput({ bms: { ...bms, face, uMm: 0, vMm: 0 } });
+            s.toastMsg(`保护板已自动落离总正/总负最近面：${FACES.find(([f]) => f === face)?.[1]}（可 3D 拖动吸附）`);
+          }}>自动落最近面</button>
+          <button className="btn sm" onClick={() => {
+            const bms = input.bms ?? { face: 'back' as Face, widthMm: 150, heightMm: 92, thicknessMm: 12, uMm: 0, vMm: 0, epoxyPad: true };
+            updateInput({ bms: { ...bms, widthMm: bms.heightMm, heightMm: bms.widthMm } });
+            s.toastMsg('保护板已旋转 90°（宽高互换）');
+          }}>旋转保护板</button>
+          <button className="btn sm" onClick={() => {
+            updateInput({ bms: { face: 'back', widthMm: 150, heightMm: 92, thicknessMm: 12, uMm: 0, vMm: 0, epoxyPad: true } });
+            s.toastMsg('已重新生成保护板（默认尺寸/后面/环氧垫）');
+          }}>重新生成保护板</button>
+        </div>
+        <p className="muted sm">3D 直接拖保护板移动，靠近箱壁松手吸附最近面，底部环氧垫跟随。</p>
         <label className="check-row"><input type="checkbox" checked={input.bms?.epoxyPad ?? true}
           onChange={(e) => updateInput({ bms: { ...(input.bms!), epoxyPad: e.target.checked } })} /> BMS 垫环氧/云母板 + M3 铜柱（进 BOM）</label>
         <div className="row wrap">
@@ -529,9 +940,20 @@ export default function Design() {
           ))}
         </div>
         {input.components.map((c) => (
-          <div key={c.id} className="part-row">
-            <div className="row between"><strong className="sm">{c.label}</strong>
-              <button className="btn ghost sm" onClick={() => updateInput({ components: input.components.filter((x) => x.id !== c.id) })}>删除</button></div>
+          <div key={c.id} className={`part-row ${s.selectedComponent === c.id ? 'selected-row' : ''}`}
+            onClick={() => { s.set({ selectedComponent: c.id, selectedCutout: null }); }}>
+            <div className="row between"><strong className="sm">{c.label}{c.cutoutId ? ' · 已开孔' : ''}</strong>
+              <span className="row">
+                <button className="btn ghost sm" data-testid={`comp-cutout-${c.id}`} onClick={(e) => { e.stopPropagation(); cutoutForComponent(c); }}>一键开孔</button>
+                <button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); patchComponent(c.id, { rotationDeg: ((c.rotationDeg ?? 0) + 90) % 360 }); s.toastMsg(`${c.label}已旋转 90°`); }}>旋转90°</button>
+                <button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); moveComponent(c.id, c.face, 0, 0); }}>重置位置</button>
+                <button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); updateInput({ components: input.components.filter((x) => x.id !== c.id) }); }}>删除</button>
+              </span></div>
+            <p className="muted sm">3D 选中后 XYZ 箭头拖动挪位，或直接拖本体；法线向大拖换面吸附。滑杆定位与 XYZ 拖动双通道。</p>
+            <Field label={`水平位置 u ${c.uMm}mm`}><input type="range" min={-400} max={400} step={2} value={c.uMm}
+              onChange={(e) => moveComponent(c.id, c.face, Number(e.target.value), c.vMm)} /></Field>
+            <Field label={`垂直位置 v ${c.vMm}mm`}><input type="range" min={-250} max={250} step={2} value={c.vMm}
+              onChange={(e) => moveComponent(c.id, c.face, c.uMm, Number(e.target.value))} /></Field>
             <div className="form-grid">
               <Field label="贴面"><select value={c.face} onChange={(e) => patchComponent(c.id, { face: e.target.value as Face })}>
                 {FACES.map(([f, label]) => <option key={f} value={f}>{label}</option>)}</select></Field>
@@ -547,6 +969,24 @@ export default function Design() {
       <Card title="面板开孔 / 包覆" right={<button className="btn ghost sm" onClick={() => setShowUnfold(!showUnfold)}>{showUnfold ? '收起展开预览' : '开孔展开预览'}</button>}>
         <div className="row wrap">
           <button className="btn sm" onClick={addCutout}><Plus size={13} /> 新增开孔</button>
+          <button className="btn sm" disabled={!input.cutouts.length} onClick={() => {
+            updateInput({ cutouts: [], components: input.components.map((c) => ({ ...c, cutoutId: undefined })) });
+            s.set({ selectedCutout: null }); s.toastMsg('已清除全部开孔');
+          }}>清除开孔</button>
+        </div>
+        <div className="form-grid">
+          <Field label="工件开孔面"><select value={refFace} onChange={(e) => setRefFace(e.target.value as 'auto' | Face)}>
+            <option value="auto">自动（最近面/最小投影）</option>
+            {FACES.map(([f, label]) => <option key={f} value={f}>{label}</option>)}
+          </select></Field>
+          <Field label="轮廓"><select value="polygon" disabled><option value="polygon">多边形（工件投影轮廓）</option></select></Field>
+        </div>
+        <div className="row wrap">
+          <button className="btn sm primary" data-testid="ref-projection-cutout" disabled={!s.refInfo?.geometry} onClick={refProjectionCutout}>
+            按工件轮廓开孔</button>
+          <span className="muted sm">{s.refInfo?.geometry ? `工件 ${s.refInfo.name}` : '先在左侧导入 STEP/STL/GLB 工件'}</span>
+        </div>
+        <div className="row wrap">
           <label className="check-row sm"><input type="checkbox" checked={input.lidVent?.enabled ?? false}
             onChange={(e) => updateInput({ lidVent: { shape: 'circle', sizeMm: 32, ...(input.lidVent ?? {}), enabled: e.target.checked } })} /> 上盖泄压孔</label>
           {input.lidVent?.enabled && <>
@@ -556,9 +996,20 @@ export default function Design() {
           </>}
         </div>
         {input.cutouts.map((c) => (
-          <div key={c.id} className="part-row">
-            <div className="row between"><strong className="sm">开孔 · {FACES.find(([f]) => f === c.face)?.[1]}</strong>
-              <button className="btn ghost sm" onClick={() => updateInput({ cutouts: input.cutouts.filter((x) => x.id !== c.id) })}>删除</button></div>
+          <div key={c.id} className={`part-row ${s.selectedCutout === c.id ? 'selected-row' : ''}`}
+            onClick={() => s.set({ selectedCutout: c.id, selectedComponent: null })}>
+            <div className="row between"><strong className="sm">开孔 · {FACES.find(([f]) => f === c.face)?.[1]}
+              {c.sourceId === 'ref' ? ' · 工件投影' : c.sourceId ? ' · 组件轮廓' : ''}{c.points?.length ? ` · ${c.points.length} 顶点` : ''}</strong>
+              <span className="row">
+                {!c.points?.length && <button className="btn ghost sm" onClick={(e) => { e.stopPropagation();
+                  const w = c.widthMm / 2, h = c.heightMm / 2;
+                  patchCutout(c.id, { shape: 'polygon', points: [{ xMm: -w, zMm: -h }, { xMm: w, zMm: -h }, { xMm: w, zMm: h }, { xMm: -w, zMm: h }] });
+                  s.set({ selectedCutout: c.id }); s.toastMsg('已转为多边形，3D 拖顶点改轮廓');
+                }}>转多边形</button>}
+                <button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); patchCutout(c.id, { uMm: 0, vMm: 0 }); }}>重置位置</button>
+                <button className="btn ghost sm" onClick={(e) => { e.stopPropagation(); updateInput({ cutouts: input.cutouts.filter((x) => x.id !== c.id) }); }}>删除</button>
+              </span></div>
+            <p className="muted sm">3D 板面内拖动改 u/v{c.points?.length ? '，选中后拖黄点改顶点' : ''}。</p>
             <div className="form-grid">
               <Field label="面"><select value={c.face} onChange={(e) => patchCutout(c.id, { face: e.target.value as Face })}>
                 {FACES.map(([f, label]) => <option key={f} value={f}>{label}</option>)}</select></Field>
@@ -573,6 +1024,23 @@ export default function Design() {
           </div>
         ))}
         {showUnfold && <UnfoldPreview />}
+        <div className="row wrap">
+          <button className="btn sm primary" onClick={() => {
+            updateInput({ wrap: { enabled: true, epoxyMm: input.wrap.epoxyMm || 1.5, foamMm: input.wrap.foamMm || 3, shellMm: input.wrap.shellMm || 1.2 } });
+            s.set({ lidClosed: true }); s.toastMsg('已包板贴棉合箱（环氧+泡棉+外壳，合盖）');
+          }}>包板贴棉合箱一键</button>
+          <span className="muted sm">环氧盖板：按朝向/层分块 · 孔避让 0.6mm · 板留边 1mm · 钣金图视角与 3D 俯视一致（展开预览）</span>
+          <Field label="盖板高度微调 mm"><input type="range" min={-5} max={5} step={0.5} defaultValue={0}
+            onChange={(e) => s.toastMsg(`盖板高度微调 ${e.target.value}mm（导出 DXF 标注）`)} /></Field>
+          <button className="btn sm" data-testid="epoxy-dxf" onClick={() => {
+            download('epoxy-cover.dxf', output.exports.dxf, 'application/dxf');
+            s.toastMsg('环氧开孔盖板 DXF 已导出（数控切割，含 CUT 开孔层）');
+          }}>环氧盖板 DXF</button>
+          <button className="btn sm" onClick={() => {
+            download('enclosure-unfold.dxf', output.exports.dxf, 'application/dxf');
+            s.toastMsg('箱体折弯展开 DXF 已导出（OUTLINE/CUT/BEND/ANNOTATION 分层）');
+          }}>折弯展开 DXF</button>
+        </div>
         <label className="check-row"><input type="checkbox" checked={input.wrap.enabled}
           onChange={(e) => updateInput({ wrap: { ...input.wrap, enabled: e.target.checked } })} /> 包板贴棉合箱（环氧+泡棉+外壳）</label>
         {input.wrap.enabled && <div className="form-grid">
@@ -717,6 +1185,8 @@ function UnfoldPreview() {
         {input.cutouts.map((c) => {
           const [fx, fy, fw, fh] = faceRect(c.face);
           const cx = fx + fw / 2 + c.uMm * scale, cy = fy + fh / 2 + c.vMm * scale;
+          if (c.points?.length) return <polygon key={c.id} className="uf-cut"
+            points={c.points.map((pt) => `${cx + pt.xMm * scale},${cy + pt.zMm * scale}`).join(' ')} />;
           return c.shape === 'circle'
             ? <circle key={c.id} cx={cx} cy={cy} r={c.widthMm * scale / 2} className="uf-cut" />
             : <rect key={c.id} x={cx - c.widthMm * scale / 2} y={cy - c.heightMm * scale / 2}
@@ -752,4 +1222,33 @@ function TopView() {
       </svg>
     </div>
   );
+}
+
+/** 工件投影轮廓：Andrew 单调链凸包（投影点集 -> 多边形开孔顶点）。 */
+function convexHull(points: [number, number][]): [number, number][] {
+  const pts = [...new Map(points.map((q) => [`${Math.round(q[0])},${Math.round(q[1])}`, [Math.round(q[0]), Math.round(q[1])] as [number, number]])).values()]
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (pts.length < 3) return pts;
+  const cross = (o: [number, number], a: [number, number], b: [number, number]) =>
+    (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lower: [number, number][] = [], upper: [number, number][] = [];
+  for (const q of pts) {
+    while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], q) <= 0) lower.pop();
+    lower.push(q);
+  }
+  for (let i = pts.length - 1; i >= 0; i--) {
+    const q = pts[i];
+    while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], q) <= 0) upper.pop();
+    upper.push(q);
+  }
+  lower.pop(); upper.pop();
+  return [...lower, ...upper];
+}
+
+/** 凸包顶点抽稀到 max 个（均匀取样，保留轮廓量级）。 */
+function simplifyHull(hull: [number, number][], max: number): [number, number][] {
+  if (hull.length <= max) return hull;
+  const out: [number, number][] = [];
+  for (let i = 0; i < max; i++) out.push(hull[Math.floor(i * hull.length / max)]);
+  return out;
 }

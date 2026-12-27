@@ -42,8 +42,8 @@ export default function App() {
   return (
     <div className="app">
       <header className="topbar">
-        <div className="brand"><span className="brand-mark"><Zap size={17} /></span>
-          <div><strong>PackEngine</strong><span>非标电池包接单出图</span></div></div>
+        <div className="brand"><img className="brand-logo" src={s.theme === 'dark' ? '/logo-dark.svg' : '/logo-light.svg'} alt="OpenPack 排芯" width={34} height={34} />
+          <div><strong>OpenPack</strong><span>排芯 · 非标电池包接单出图</span></div></div>
         <nav className="tabs" aria-label="工作区">
           {TABS.map((t) => (
             <button key={t.id} className={s.screen === t.id ? 'on' : ''} onClick={() => s.setScreen(t.id)}>
@@ -51,6 +51,11 @@ export default function App() {
           ))}
         </nav>
         <div className="top-actions">
+          <button className="btn ghost sm" disabled={!s.history.length} onClick={s.undo} title="撤销">撤销</button>
+          <button className="btn ghost sm" disabled={!s.future.length} onClick={s.redo} title="重做">重做</button>
+          <button className="btn ghost sm" onClick={() => { s.setScreen('design'); s.setView('fit'); }}>适配</button>
+          <button className="btn ghost sm" onClick={() => { s.setScreen('design'); s.set({ screenshotSeq: s.screenshotSeq + 1 }); s.toastMsg('正在导出截图 PNG…'); }}>截图</button>
+          <button className="btn ghost sm" onClick={() => s.toastMsg('入门引导：接单填需求 → 设计拖箭头排布 → 接线手绘 → 报价出车间包 → 演示分享确认。Ctrl+K 命令面板，Ctrl+S 保存工程。')}>入门引导</button>
           <span className={`chip ${s.engineMode === 'wasm' ? 'accent' : 'warn-chip'}`}
             title={s.engineMode === 'wasm' ? 'Rust WASM 引擎计算，三端一致' : 'WASM 引擎包未就绪，当前为同契约 TS 兜底计算（降级）'}>
             {s.engineMode === 'wasm' ? `引擎 ${s.output.engineVersion}` : 'TS 兜底引擎（降级）'}
@@ -73,6 +78,14 @@ export default function App() {
       {s.healthOpen && <HealthModal />}
       {s.paletteOpen && <Palette close={() => s.set({ paletteOpen: false })} openProjects={() => { s.set({ paletteOpen: false }); setProjectsOpen(true); }} />}
       {projectsOpen && <ProjectsModal close={() => setProjectsOpen(false)} />}
+      <footer className="status-bar">
+        <span>{s.output.marginsMm.left < 0 || s.output.marginsMm.front < 0 || s.output.marginsMm.top < 0 ? '⚠ 有干涉/超箱' : '无干涉'}</span>
+        <span>{s.lastSavedAt ? `已自动保存 ${s.lastSavedAt}` : '自动保存待命（改动即存本机）'}</span>
+        <span>电芯 {s.output.metrics.cellCount} 颗</span>
+        <span>外形 {s.output.metrics.packWidthMm}×{s.output.metrics.packDepthMm}×{s.output.metrics.packHeightMm}mm</span>
+        <span>{s.output.metrics.energyKwh}kWh · {s.output.metrics.voltageV}V {s.output.metrics.capacityAh}Ah</span>
+        <span>{s.ctrlCells.length ? `已选 ${s.ctrlCells.length} 颗（Ctrl 多选）` : s.selectedCell !== null ? `已选电芯 #${s.selectedCell + 1}` : '未选中'}</span>
+      </footer>
       {s.toast && <div className="toast" role="status">{s.toast}</div>}
     </div>
   );
